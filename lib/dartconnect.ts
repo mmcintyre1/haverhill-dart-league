@@ -178,6 +178,32 @@ async function dcPost<T>(
   }
 }
 
+/** Pull the Inertia page props out of a DartConnect HTML response.
+ *
+ *  DC serves these two ways, and switched recap.dartconnect.com from the first
+ *  shape to the second in late October 2026. That silently broke every match
+ *  fetch for a week: the old regex cheerfully matched `data-page="app"` on the
+ *  new markup and tried to parse the string "app" as JSON, so each recap threw,
+ *  every segment load failed, and no result was scored. tv. and my. still serve
+ *  the old shape, which is why standings, rosters and venues kept working.
+ *
+ *    old: <div id="app" data-page="{ …HTML-escaped JSON… }">
+ *    new: <script data-page="app" type="application/json">{ …raw JSON… }</script>
+ *
+ *  Note the new form is NOT entity-escaped, so the &quot; unescaping that the
+ *  attribute form needs must not be applied to it. */
+function parsePageProps(html: string): { props?: Record<string, unknown> } | null {
+  const script = html.match(/<script[^>]*data-page=["']app["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (script) {
+    return JSON.parse(script[1]);
+  }
+  const attr = html.match(/data-page="([^"]+)"/);
+  if (attr && attr[1] !== "app") {
+    return JSON.parse(attr[1].replace(/&quot;/g, '"'));
+  }
+  return null;
+}
+
 // ─── Public API functions ─────────────────────────────────────────────────────
 
 /** Fetch league info + season list from the SPA page props */
@@ -192,11 +218,9 @@ export async function fetchLeaguePageProps(): Promise<DCPageProps> {
   });
 
   const html = await res.text();
-  const match = html.match(/data-page="([^"]+)"/);
-  if (!match) throw new Error("Could not find data-page in DartConnect HTML");
-
-  const json = JSON.parse(match[1].replace(/&quot;/g, '"'));
-  return json.props as DCPageProps;
+  const json = parsePageProps(html);
+  if (!json) throw new Error("Could not find page props in DartConnect HTML");
+  return json.props as unknown as DCPageProps;
 }
 
 export interface DCStandingsPageProps {
@@ -221,10 +245,9 @@ export async function fetchStandingsPageProps(
     }
   );
   const html = await res.text();
-  const match = html.match(/data-page="([^"]+)"/);
-  if (!match) throw new Error("Could not find data-page in standings HTML");
-  const json = JSON.parse(match[1].replace(/&quot;/g, '"'));
-  return json.props as DCStandingsPageProps;
+  const json = parsePageProps(html);
+  if (!json) throw new Error("Could not find page props in standings HTML");
+  return json.props as unknown as DCStandingsPageProps;
 }
 
 /** Fetch player leaderboard stats for a given season.
@@ -495,7 +518,7 @@ function parsePlayerIds(segments: Record<string, unknown[]> | unknown[] | undefi
         const label = p.player_label ?? "";
         const dcId = p.player_guid != null ? String(p.player_guid) : null;
         if (!label || !dcId) continue;
-        seen.set(`${label} ${dcId}`, { label, dcId });
+        seen.set(`${label}\u0000${dcId}`, { label, dcId });
       }
     }
   }
@@ -549,10 +572,8 @@ export async function fetchMatchData(matchGuid: string): Promise<DCMatchData> {
   if (!res.ok) throw new Error(`match fetch error ${res.status} for ${matchGuid}`);
 
   const html = await res.text();
-  const m = html.match(/data-page="([^"]+)"/);
-  if (!m) throw new Error(`no data-page in match recap for ${matchGuid}`);
-
-  const json = JSON.parse(m[1].replace(/&quot;/g, '"'));
+  const json = parsePageProps(html);
+  if (!json) throw new Error(`no page props in match recap for ${matchGuid}`);
   const props = json.props as Record<string, unknown>;
   const matchInfo = (props.matchInfo ?? { opponents: [] }) as DCMatchInfo;
 
@@ -608,10 +629,16 @@ export async function fetchGameSegments(matchGuid: string): Promise<DCGameSegmen
   if (!res.ok) throw new Error(`recap fetch error ${res.status} for ${matchGuid}`);
 
   const html = await res.text();
-  const m = html.match(/data-page="([^"]+)"/);
-  if (!m) throw new Error(`no data-page in recap for ${matchGuid}`);
-
-  const json = JSON.parse(m[1].replace(/&quot;/g, '"'));
+  const json = parsePageProps(html);
+  if (!json) {
+    const hasScript = /<script[^>]*data-page/i.test(html);
+    const hasAttr = /data-page="\{/.test(html);
+    const at = html.indexOf("data-page");
+    const near = at >= 0 ? html.slice(Math.max(0, at - 60), at + 60) : "(absent)";
+    throw new Error(
+      `no page props in recap for ${matchGuid} (len=${html.length} script=${hasScript} attr=${hasAttr} near=${JSON.stringify(near)})`
+    );
+  }
   const props = json.props as Record<string, unknown>;
 
   return parseSegmentsProp(props.segments as Record<string, unknown[]> | unknown[] | undefined);
@@ -665,10 +692,8 @@ export async function fetchMatchPlayerStats(matchGuid: string): Promise<DCMatchP
   if (!res.ok) throw new Error(`recap/players fetch error ${res.status} for ${matchGuid}`);
 
   const html = await res.text();
-  const m = html.match(/data-page="([^"]+)"/);
-  if (!m) throw new Error(`no data-page in recap/players for ${matchGuid}`);
-
-  const json = JSON.parse(m[1].replace(/&quot;/g, '"'));
+  const json = parsePageProps(html);
+  if (!json) throw new Error(`no page props in recap/players for ${matchGuid}`);
   const props = json.props as Record<string, unknown>;
   // playersPerGame nests as [set][side][player]; flatten to a plain leg list.
   // A multi-leg set appears once per leg, which is exactly what we want.
@@ -854,12 +879,12 @@ export async function fetchTeamVenues(
     }
 
     const html = await res.text();
-    const m = html.match(/data-page="([^"]+)"/);
-    if (!m) {
-      console.warn(`fetchTeamVenues: no data-page props for ${slug}/${seasonId}`);
+    const parsed = parsePageProps(html);
+    if (!parsed) {
+      console.warn(`fetchTeamVenues: no page props for ${slug}/${seasonId}`);
       return result;
     }
-    const props = (JSON.parse(m[1].replace(/&quot;/g, '"')) as { props?: Record<string, unknown> }).props ?? {};
+    const props = parsed.props ?? {};
 
     // Future/pending/completed are three separate groupings of the same
     // schedule — a team's venue can appear in any of them depending on how far

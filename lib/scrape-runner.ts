@@ -369,7 +369,10 @@ async function scrapePhase(
       if (!sampleHistoryEntry && history.length > 0) sampleHistoryEntry = history[0];
       for (const entry of history) {
         const guid = entry.match_id;
-        if (!guid) continue;
+        // DC's history occasionally carries placeholder ids like
+        // "ol0000000000000000058216" that 404 on every recap endpoint. A real
+        // recap guid is 24 hex characters; anything else is not a match.
+        if (!guid || !/^[0-9a-f]{24}$/i.test(guid)) continue;
         const entryRoundSeq = entry.round_seq != null ? Number(entry.round_seq) : null;
         if (!matchMeta.has(guid)) {
           matchMeta.set(guid, {
@@ -476,7 +479,11 @@ async function scrapePhase(
   const matchDataMap = new Map<string, DCMatchData>();
   const matchPlayerStatsMap = new Map<string, DCMatchPlayerStats>();
 
-  const segResults = await Promise.allSettled(
+  const fetchFailures: string[] = [];
+  const why = (r: PromiseRejectedResult) =>
+    r.reason instanceof Error ? r.reason.message : String(r.reason);
+
+  await Promise.allSettled(
     guids.map(async (guid) => {
       const [sets, matchData, pStats] = await Promise.allSettled([
         fetchGameSegments(guid),
@@ -484,13 +491,36 @@ async function scrapePhase(
         fetchMatchPlayerStats(guid),
       ]);
       if (sets.status === "fulfilled") segmentsMap.set(guid, sets.value);
+      else fetchFailures.push(`segments: ${why(sets)}`);
       if (matchData.status === "fulfilled") matchDataMap.set(guid, matchData.value);
+      else fetchFailures.push(`match: ${why(matchData)}`);
       if (pStats.status === "fulfilled") matchPlayerStatsMap.set(guid, pStats.value);
+      else fetchFailures.push(`players: ${why(pStats)}`);
     })
   );
   debug[`${phase}_segmentsLoaded`] = segmentsMap.size;
   debug[`${phase}_matchPlayerStatsLoaded`] = matchPlayerStatsMap.size;
-  debug[`${phase}_segmentsErrors`] = segResults.filter(r => r.status === "rejected").length;
+  // The old counter read rejections off the OUTER promise, which never rejects
+  // — the inner allSettled swallows everything — so it reported 0 errors no
+  // matter what. DartConnect changed its page markup in Oct 2026 and every
+  // recap fetch threw for a week while this quietly said "0 errors, 0 loaded".
+  debug[`${phase}_fetchFailures`] = fetchFailures.length;
+  debug[`${phase}_fetchFailureSample`] = [...new Set(fetchFailures)].slice(0, 3);
+
+  if (guids.length > 0 && segmentsMap.size < guids.length) {
+    const missed = guids.length - segmentsMap.size;
+    await raiseAlert(
+      targetSeasonId, null, "recap_fetch_failed",
+      `${missed} of ${guids.length} match recaps could not be read from DartConnect, so those results aren't on the site. ` +
+      `${segmentsMap.size === 0 ? "NONE loaded, which usually means DC changed its page format. " : ""}` +
+      `First error: ${[...new Set(fetchFailures)][0] ?? "unknown"}`
+    );
+  } else if (guids.length > 0) {
+    // Only clear it when this phase actually had matches to read. The POST
+    // phase normally has none, and an unconditional clear here would wipe the
+    // REG phase's alert moments after raising it.
+    await autoResolveAlert(targetSeasonId, null, "recap_fetch_failed");
+  }
 
   // ── Forfeited sets ──────────────────────────────────────────────────────────
   // League rule: on a game forfeit the no-show's name is lined out and no darts

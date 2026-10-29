@@ -1282,6 +1282,7 @@ const ALERT_TYPE_LABELS: Record<string, string> = {
   team_history_fetch_failed: "Team data not refreshed",
   unknown_player: "Player not on roster",
   duplicate_fixture: "Fixture counted twice",
+  recap_fetch_failed: "Results not readable from DC",
 };
 
 const GAME_TYPE_LABELS: Record<string, string> = { crkt: "Cricket", "601": "601", "501": "501" };
