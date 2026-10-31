@@ -4,6 +4,7 @@ import DivisionSelector from "@/components/DivisionSelector";
 import VenueToggle from "@/components/VenueToggle";
 import { formatShortDate } from "@/lib/format";
 import { dcRecapUrl } from "@/lib/dartconnect";
+import { ForfeitBadge } from "@/app/components/ForfeitBadge";
 import { getAllMatches, getDivisionsForSeason } from "./data";
 
 function formatTime(t: string | null) {
@@ -269,6 +270,9 @@ export default async function MatchesView({
                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
                                       </a>
                                     )}
+                                    {m.forfeitedByTeamId != null && (
+                                      <ForfeitBadge teamName={m.forfeitedByTeamId === m.homeTeamId ? m.homeTeamName : m.awayTeamName} />
+                                    )}
                                   </div>
                                 </td>
                                 <td className={`px-2 pr-3 py-2.5 truncate ${aw ? "text-white font-semibold" : "text-slate-400"}`}>{m.awayTeamName}</td>
@@ -351,6 +355,9 @@ export default async function MatchesView({
                                       <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
                                     </svg>
                                   </a>
+                                )}
+                                {m.forfeitedByTeamId != null && (
+                                  <ForfeitBadge teamName={m.forfeitedByTeamId === m.homeTeamId ? m.homeTeamName : m.awayTeamName} />
                                 )}
                               </div>
                             </td>

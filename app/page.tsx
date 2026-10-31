@@ -6,6 +6,7 @@ import { eq, desc, asc, and, or, gt, ne } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { formatShortDate } from "@/lib/format";
 import { dcRecapUrl } from "@/lib/dartconnect";
+import { ForfeitBadge } from "@/app/components/ForfeitBadge";
 
 export const revalidate = 86400;
 
@@ -284,6 +285,12 @@ export default async function HomePage() {
                               {m.awayTeamName}
                             </span>
                             <span className="w-5 shrink-0 flex items-center justify-end">
+                              {m.forfeitedByTeamId != null && (
+                                <ForfeitBadge
+                                  compact
+                                  teamName={m.forfeitedByTeamId === m.homeTeamId ? m.homeTeamName : m.awayTeamName}
+                                />
+                              )}
                               {m.dcGuid && (
                                 <a
                                   href={dcRecapUrl(m.dcGuid)}

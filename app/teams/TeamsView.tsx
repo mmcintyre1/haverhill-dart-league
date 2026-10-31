@@ -4,6 +4,7 @@ import SeasonSelector, { type SeasonOption } from "@/components/SeasonSelector";
 import { groupTeamSchedule } from "@/lib/schedule";
 import { formatShortDate, formatCaptainName } from "@/lib/format";
 import { dcRecapUrl } from "@/lib/dartconnect";
+import { ForfeitBadge } from "@/app/components/ForfeitBadge";
 import { getScheduleByTeam, getTeamData } from "./data";
 
 // Shared render for both the bare (static, current-season) page and the
@@ -203,6 +204,9 @@ export default async function TeamsView({
                                             <span className={`shrink-0 font-semibold tabular-nums ${won ? "text-emerald-400" : "text-rose-400"}`}>
                                               {teamScore}–{oppScore}
                                             </span>
+                                          )}
+                                          {m.forfeitedByTeamId != null && (
+                                            <ForfeitBadge teamName={m.forfeitedByTeamId === team.teamId ? undefined : opponent} />
                                           )}
                                           {m.dcGuid && (
                                             <a

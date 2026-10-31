@@ -1,4 +1,4 @@
-import { eq, and, inArray, isNull } from "drizzle-orm";
+import { eq, and, or, inArray, isNull } from "drizzle-orm";
 import { db, seasons, divisions, teams, players, playerStats, playerWeekStats, matches, scrapeLog, playerSeasonTeams, scoringConfig, adminAlerts, playerStatAdjustments } from "./db";
 import { parseCricketNotable, gameType, setWinner, guidToFakeId, parseDcMatchId, normalizeName } from "./scrape-utils";
 import { weekKeyToISODate } from "./format";
@@ -9,6 +9,7 @@ import {
   fetchLineups,
   normalizeLineups,
   fetchTeamMatchHistory,
+  parseForfeitRecord,
   fetchGameSegments,
   fetchMatchData,
   fetchMatchPlayerStats,
@@ -24,6 +25,7 @@ import {
   type DCMatchPlayerStats,
   type DCSeason,
   type DCForfeitSet,
+  type DCForfeitRecord,
 } from "./dartconnect";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -325,6 +327,15 @@ async function scrapePhase(
   const historyDebug: Record<string, number | string> = {};
   let sampleHistoryEntry: unknown = null;
 
+  // A whole-match forfeit is filed in match history with no recap to fetch
+  // (see parseForfeitRecord). Collect those records, plus the points each team
+  // earned in its *played* matches, so step I3 can place the result and
+  // cross-check it against DC's own standings.
+  const forfeitRecords = new Map<string, DCForfeitRecord>();
+  const playedPointsByTeam = new Map<number, number>();
+  const unreadableHistoryRows: string[] = [];
+  let historyRowsSeen = 0;
+
   // One session for the whole loop. This used to re-fetch cookies twice per
   // team, which meant 4 requests per team instead of 2 — half of DC's rate
   // budget spent re-establishing a session that never changes.
@@ -366,13 +377,37 @@ async function scrapePhase(
       const c = sessionCookies;
       const history = await fetchTeamMatchHistory(targetSeasonId, teamId, c, phase);
       historyDebug[teamName] = history.length;
+      historyRowsSeen += history.length;
       if (!sampleHistoryEntry && history.length > 0) sampleHistoryEntry = history[0];
       for (const entry of history) {
+        const forfeitRecord = parseForfeitRecord(entry);
+        if (forfeitRecord) {
+          // Both teams' histories carry the same record, so key by DC's own id.
+          forfeitRecords.set(forfeitRecord.recordId, forfeitRecord);
+          continue;
+        }
+
         const guid = entry.match_id;
-        // DC's history occasionally carries placeholder ids like
-        // "ol0000000000000000058216" that 404 on every recap endpoint. A real
-        // recap guid is 24 hex characters; anything else is not a match.
-        if (!guid || !/^[0-9a-f]{24}$/i.test(guid)) continue;
+        // A real recap guid is 24 hex characters. Anything else that isn't a
+        // forfeit record is something DC has started doing that we don't read
+        // yet — report it rather than dropping it. Silently skipping these is
+        // how a forfeited match stayed invisible for a week.
+        if (!guid || !/^[0-9a-f]{24}$/i.test(guid)) {
+          unreadableHistoryRows.push(`${teamName}: ${JSON.stringify(entry).slice(0, 300)}`);
+          continue;
+        }
+
+        // Points this team took from a played match, totalled for the step-I3
+        // cross-check. opponent_index says which of DC's two opponent slots the
+        // team we asked about occupies; it is only ever null on a forfeit.
+        const oppIdx = entry.opponent_index != null ? Number(entry.opponent_index) : null;
+        if (oppIdx === 0 || oppIdx === 1) {
+          const pts = Number(oppIdx === 0 ? entry.op0_league_standings_points : entry.op1_league_standings_points);
+          if (Number.isFinite(pts)) {
+            playedPointsByTeam.set(Number(teamId), (playedPointsByTeam.get(Number(teamId)) ?? 0) + pts);
+          }
+        }
+
         const entryRoundSeq = entry.round_seq != null ? Number(entry.round_seq) : null;
         if (!matchMeta.has(guid)) {
           matchMeta.set(guid, {
@@ -1005,6 +1040,7 @@ async function scrapePhase(
 
   // ── I. Upsert matches ────────────────────────────────────────────────────────
   let matchScoresUpdated = 0;
+  let forfeitsAwarded = 0;
 
   // Precompute how many distinct guids claim each real match id (DC's
   // league_match_id) this run. Duplicate detection must be decided from
@@ -1394,11 +1430,17 @@ async function scrapePhase(
   // that's a different animal — two genuine recaps — which splitMerges handles
   // when they share an id, and which is flagged rather than guessed at when
   // they don't. If none have guids they're just pending; leave them be.
+  //
+  // A forfeited match is the one row that carries a real result without a
+  // recap (step I3), so "no guid" doesn't make it a ghost. It is never
+  // deleted here; a fixture that has both a forfeit and a recap is a
+  // contradiction I3 reports rather than something to quietly tidy away.
   const fixtureRows = await db
     .select({
       id: matches.id, dcGuid: matches.dcGuid, schedDate: matches.schedDate,
       homeTeamId: matches.homeTeamId, awayTeamId: matches.awayTeamId,
       homeTeamName: matches.homeTeamName, awayTeamName: matches.awayTeamName,
+      forfeitedByTeamId: matches.forfeitedByTeamId,
     })
     .from(matches)
     .where(and(eq(matches.seasonId, targetSeasonId), eq(matches.seasonStatus, phase)));
@@ -1427,7 +1469,7 @@ async function scrapePhase(
       }
       continue;
     }
-    for (const r of rows) if (!r.dcGuid) ghostIds.push(r.id);
+    for (const r of rows) if (!r.dcGuid && r.forfeitedByTeamId == null) ghostIds.push(r.id);
   }
 
   if (ghostIds.length > 0) {
@@ -1457,6 +1499,174 @@ async function scrapePhase(
         `to this one, so it hasn't been removed automatically. Move or delete those, then re-run Data Refresh.`
       );
     }
+  }
+
+  // ── I3. Award forfeited matches ─────────────────────────────────────────────
+  // A forfeited match is never played on the boards, so DC has no recap for it
+  // and steps D-I never see it at all. DC drops the fixture from the lineups
+  // feed anyway (it considers it finished), which leaves our row frozen at
+  // whatever it was while still pending: 0-0 and "P". That is how a forfeited
+  // match shows as unplayed indefinitely.
+  //
+  // What DC does file is a match history row with no recap_url, read by
+  // parseForfeitRecord. Every field on it that says *who* did what is derived
+  // from opponent_index, which is null on a forfeit — so it names the same
+  // team on both sides and reports the winner as having lost. Only two things
+  // on it can be trusted: the pair of team ids, and the pair of point values.
+  //
+  // The orientation therefore comes from the fixture, not the record. DC's own
+  // schedule already told us which team is home, and op0 is invariably the
+  // home side: across this season `side === "Home"` coincides with
+  // `opponent_index === 0` on all 224 played history rows, and op0's points
+  // equal the stored home score on every match we hold. The forfeit record's
+  // own ordering is never relied on — its team ids only identify the fixture.
+  //
+  // No player stats come from any of this. There is no recap to read, and a
+  // forfeited set contributes nothing but a result anyway (see "Forfeited
+  // sets" above). Nobody's record changes; only the match does.
+  // Clear last run's unplaced forfeits up front so one that has since been
+  // fixed in DC stops being reported; any still unplaceable are re-raised
+  // below. Gated like the block at the end of this step — the POST pass
+  // reads no history in a season with no playoffs yet, and must not resolve
+  // what the REG pass just found.
+  if (historyRowsSeen > 0) await autoResolveAlert(targetSeasonId, null, "forfeit_unplaced");
+
+  if (forfeitRecords.size > 0) {
+    debug[`${phase}_forfeitRecords`] = forfeitRecords.size;
+
+    // Each team's DC standings total. The gap between that and the points it
+    // took from played matches is what DC itself believes the forfeit was
+    // worth — an independent check on the award below.
+    const dcPointsByTeam = new Map<number, number>();
+    for (const t of teamCompetitors) {
+      const pts = Number((t as Record<string, unknown>).league_points);
+      if (Number.isFinite(Number(t.id)) && Number.isFinite(pts)) dcPointsByTeam.set(Number(t.id), pts);
+    }
+
+    for (const record of forfeitRecords.values()) {
+      const [guidA, guidB] = record.teamGuids;
+      const serialA = dcTeamToSerialId.get(guidA);
+      const serialB = dcTeamToSerialId.get(guidB);
+      const isoDate = weekKeyToISODate(record.date);
+
+      if (!serialA || !serialB || !isoDate) {
+        await raiseAlert(
+          targetSeasonId, null, "forfeit_unplaced",
+          `DartConnect recorded a forfeited match on ${record.date || "an unknown date"} between the teams it identifies ` +
+          `as ${guidA} and ${guidB}, but that fixture couldn't be matched to the schedule, so the result isn't on the ` +
+          `site. Check that both teams and the date look right in DartConnect.`
+        );
+        continue;
+      }
+
+      // Either team may be the home side; the schedule decides which.
+      const [fixture] = await db
+        .select({
+          id: matches.id, homeTeamId: matches.homeTeamId, awayTeamId: matches.awayTeamId,
+          homeTeamName: matches.homeTeamName, awayTeamName: matches.awayTeamName,
+          dcGuid: matches.dcGuid,
+        })
+        .from(matches)
+        .where(and(
+          eq(matches.seasonId, targetSeasonId),
+          eq(matches.seasonStatus, phase),
+          eq(matches.schedDate, isoDate),
+          or(
+            and(eq(matches.homeTeamId, serialA), eq(matches.awayTeamId, serialB)),
+            and(eq(matches.homeTeamId, serialB), eq(matches.awayTeamId, serialA)),
+          ),
+        ));
+
+      if (!fixture) {
+        await raiseAlert(
+          targetSeasonId, null, "forfeit_unplaced",
+          `DartConnect recorded a forfeited match on ${record.date}, but there's no fixture on the schedule for those ` +
+          `two teams on that date, so the result isn't on the site. Check the date in DartConnect.`
+        );
+        continue;
+      }
+
+      // A fixture that already carries a recap was played. A forfeit record
+      // pointing at it means DC holds two contradictory results for the same
+      // night, which isn't something to settle by overwriting one of them.
+      if (fixture.dcGuid) {
+        await raiseAlert(
+          targetSeasonId, fixture.id, "forfeit_unplaced",
+          `${fixture.homeTeamName} vs ${fixture.awayTeamName} on ${record.date}: DartConnect has this both as a forfeit ` +
+          `(${record.points[0]}-${record.points[1]}) and as a played match with a recap. The played result is the one ` +
+          `showing. Check which is right in DartConnect.`,
+          fixture.dcGuid
+        );
+        continue;
+      }
+
+      const homeIsA = fixture.homeTeamId === serialA;
+      const [homeScore, awayScore] = record.points;
+      const homeDcId = homeIsA ? guidA : guidB;
+      const awayDcId = homeIsA ? guidB : guidA;
+
+      // The side that forfeited is the one awarded nothing. If the award is
+      // level there's no loser to name, so leave it unattributed rather than
+      // guess at one.
+      const forfeitedByTeamId =
+        homeScore > awayScore ? fixture.awayTeamId :
+        awayScore > homeScore ? fixture.homeTeamId :
+        null;
+
+      await db.update(matches).set({
+        homeScore, awayScore, status: "C", forfeitedByTeamId, updatedAt: new Date(),
+      }).where(eq(matches.id, fixture.id));
+      forfeitsAwarded++;
+      await autoResolveAlert(targetSeasonId, fixture.id, "forfeit_unplaced");
+
+      // Cross-check the award against DC's standings. Advisory only: DC's team
+      // total has been seen disagreeing with the sum of its own match rows by
+      // a point with no forfeit involved at all, so a mismatch here is worth a
+      // look but isn't grounds for withholding the result. Skipped for POST,
+      // where league_points is still the regular-season total.
+      const awards: Array<[string, number, number]> = [
+        [fixture.homeTeamName ?? "the home team", homeDcId, homeScore],
+        [fixture.awayTeamName ?? "the away team", awayDcId, awayScore],
+      ];
+      const disagree = phase === "REG"
+        ? awards.filter(([, dcId, awarded]) => {
+            const total = dcPointsByTeam.get(dcId);
+            const played = playedPointsByTeam.get(dcId);
+            return total != null && played != null && total - played !== awarded;
+          })
+        : [];
+
+      if (disagree.length > 0) {
+        await raiseAlert(
+          targetSeasonId, fixture.id, "forfeit_points_mismatch",
+          `${fixture.homeTeamName} vs ${fixture.awayTeamName} on ${record.date} is recorded as a forfeit and has been ` +
+          `scored ${homeScore}-${awayScore}. DartConnect's own standings don't add up to that for ` +
+          disagree.map(([name, dcId, awarded]) =>
+            `${name} (its total implies ${dcPointsByTeam.get(dcId)! - playedPointsByTeam.get(dcId)!}, not ${awarded})`
+          ).join(" and ") +
+          `. Check the forfeit's points in DartConnect — the two teams may be the wrong way round.`
+        );
+      } else {
+        await autoResolveAlert(targetSeasonId, fixture.id, "forfeit_points_mismatch");
+      }
+    }
+  }
+  debug[`${phase}_forfeitsAwarded`] = forfeitsAwarded;
+
+  // Only report on what this phase actually looked at. An alert raised with a
+  // null matchId is resolved by type for the whole season, so a phase that
+  // read no history at all (POST, before there are any playoff matches) would
+  // otherwise clear what the REG pass had just raised moments earlier.
+  if (unreadableHistoryRows.length > 0) {
+    debug[`${phase}_unreadableHistoryRows`] = unreadableHistoryRows.slice(0, 3);
+    await raiseAlert(
+      targetSeasonId, null, "unreadable_history_row",
+      `DartConnect returned ${unreadableHistoryRows.length} match history row(s) that are neither a playable recap nor a ` +
+      `forfeit, so they've been skipped and whatever they describe isn't on the site. This usually means DC has changed ` +
+      `its data again. First one: ${unreadableHistoryRows[0]}`
+    );
+  } else if (historyRowsSeen > 0) {
+    await autoResolveAlert(targetSeasonId, null, "unreadable_history_row");
   }
 
   // ── K. Upsert player stats + per-week stats ──────────────────────────────────

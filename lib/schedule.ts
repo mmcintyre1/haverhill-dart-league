@@ -10,6 +10,8 @@ export type ScheduleMatch = {
   awayScore: number;
   status: string;
   dcGuid: string | null;
+  // The team that forfeited, when the match was awarded rather than played.
+  forfeitedByTeamId: number | null;
   homeVenueName: string | null;
 };
 

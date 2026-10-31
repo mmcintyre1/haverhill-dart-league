@@ -13,6 +13,7 @@ const base: ScheduleMatch = {
   awayScore: 0,
   status: "P",
   dcGuid: null,
+  forfeitedByTeamId: null,
   homeVenueName: "The Tap Room",
 };
 

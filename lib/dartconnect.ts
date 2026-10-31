@@ -327,11 +327,76 @@ export interface DCMatchHistoryEntry {
   other_team: string;
   side: string;              // "Home" | "Away"
   outcome: string;           // "W" | "L"
-  recap_url: string;
+  // Absent on a match that was never played on the boards (see
+  // parseForfeitRecord) — DC only has a recap for matches with a report.
+  recap_url?: string;
+  // Stable team ids for the two sides. Always prefer these over team_name /
+  // other_team, which DC gets wrong on a whole-match forfeit (it repeats one
+  // team's name for both sides).
+  team_guid?: number | null;
+  other_team_guid?: number | null;
+  // Points for DC's two opponent slots, as strings. On a played match these
+  // are oriented by opponent_index; on a forfeit opponent_index is null and
+  // the orientation has to come from elsewhere.
+  op0_score?: string | number | null;
+  op1_score?: string | number | null;
+  // The same split as league *standings* points, which is what actually feeds
+  // the division table. Identical to op{0,1}_score in this league, where a
+  // point is a set won, but it is the standings figure that is authoritative.
+  op0_league_standings_points?: string | number | null;
+  op1_league_standings_points?: string | number | null;
+  opponent_index?: number | null;
   // These may or may not be present depending on DC API version:
   round_seq?: number | null;
   division?: string | null;
   league_match_id?: number | null;
+}
+
+/** A match awarded without being played — one team forfeited the whole night.
+ *  `points` is DC's own op0/op1 ordering, which carries the point split but
+ *  NOT which team got which; see parseForfeitRecord. */
+export interface DCForfeitRecord {
+  recordId: string;             // DC's id for the record, e.g. "ol0000000000000000058216"
+  date: string;                 // DC's "27 Oct 2026" format
+  teamGuids: [number, number];
+  points: [number, number];
+}
+
+/** Recognise a whole-match forfeit in a team's match history.
+ *
+ *  DC drops a fixture from the lineups feed once it considers it finished, and
+ *  files the result in match history. A forfeited match has no match report, so
+ *  the history row it files is unlike every other one:
+ *
+ *    - `match_id` is a placeholder ("ol0000000000000000058216"), not a 24-hex
+ *      recap guid, and there is no `recap_url` — there is no recap to fetch.
+ *    - `opponent_index` is null, because DC can't say which slot the queried
+ *      team occupied without a report. Every field derived from it is then
+ *      wrong: `side`, `team_score`, `opponent_score`, `outcome` and even
+ *      `other_team` all fall through to the "op1" branch, so the row claims
+ *      the same team on both sides and reports the winner as having lost.
+ *      None of them can be used.
+ *    - `team_guid` / `other_team_guid` are correct and distinct, and
+ *      `op0_score` / `op1_score` carry the real point split.
+ *
+ *  So this returns only the parts that are trustworthy: the two teams, by
+ *  their stable ids, and the two point values. Deciding which team gets which
+ *  is the caller's job (see assignForfeitPoints in scrape-runner). */
+export function parseForfeitRecord(e: DCMatchHistoryEntry): DCForfeitRecord | null {
+  if (e.recap_url) return null;
+  if (!e.match_id || /^[0-9a-f]{24}$/i.test(e.match_id)) return null;
+  const a = Number(e.team_guid);
+  const b = Number(e.other_team_guid);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) return null;
+  const p0 = Number(e.op0_score);
+  const p1 = Number(e.op1_score);
+  if (!Number.isFinite(p0) || !Number.isFinite(p1)) return null;
+  return {
+    recordId: e.match_id,
+    date: e.match_start_date ?? "",
+    teamGuids: [a, b],
+    points: [p0, p1],
+  };
 }
 
 export interface DCGameTurnSide {

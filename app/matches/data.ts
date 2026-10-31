@@ -44,6 +44,7 @@ export const getAllMatches = cached(async (seasonId: number) => {
       awayScore: matches.awayScore,
       prettyDate: matches.prettyDate,
       dcGuid: matches.dcGuid,
+      forfeitedByTeamId: matches.forfeitedByTeamId,
       seasonStatus: matches.seasonStatus,
       homeTeamVenueName: homeTeams.venueName,
       homeTeamVenueAddress: homeTeams.venueAddress,

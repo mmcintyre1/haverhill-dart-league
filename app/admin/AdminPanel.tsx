@@ -1283,6 +1283,9 @@ const ALERT_TYPE_LABELS: Record<string, string> = {
   unknown_player: "Player not on roster",
   duplicate_fixture: "Fixture counted twice",
   recap_fetch_failed: "Results not readable from DC",
+  forfeit_unplaced: "Forfeit not on the schedule",
+  forfeit_points_mismatch: "Forfeit points don't add up",
+  unreadable_history_row: "Unreadable DC match record",
 };
 
 const GAME_TYPE_LABELS: Record<string, string> = { crkt: "Cricket", "601": "601", "501": "501" };

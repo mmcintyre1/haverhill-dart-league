@@ -91,6 +91,7 @@ export const getScheduleByTeam = cached(async (seasonId: number): Promise<Array<
       awayScore: matches.awayScore,
       status: matches.status,
       dcGuid: matches.dcGuid,
+      forfeitedByTeamId: matches.forfeitedByTeamId,
       homeVenueName: homeTeams.venueName,
     })
     .from(matches)
@@ -112,6 +113,7 @@ export const getScheduleByTeam = cached(async (seasonId: number): Promise<Array<
       awayScore: row.awayScore ?? 0,
       status: row.status,
       dcGuid: row.dcGuid,
+      forfeitedByTeamId: row.forfeitedByTeamId,
       homeVenueName: row.homeVenueName,
     };
     // Index by both homeTeamId and awayTeamId so we can look up per team

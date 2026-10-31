@@ -143,6 +143,10 @@ export const matches = pgTable(
     dcGuid: text("dc_guid"),              // hex GUID for recap.dartconnect.com/games/{guid}
     seasonStatus: text("season_status"),   // "REG" or "POST"
     prettyDate: text("pretty_date"),
+    // Set when the match was awarded rather than played, to the team that
+    // forfeited. A forfeited match has no DC recap (so dcGuid stays null) and
+    // contributes no player stats — only the match result. Null = played.
+    forfeitedByTeamId: integer("forfeited_by_team_id").references(() => teams.id),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [uniqueIndex("matches_dc_guid_idx").on(t.dcGuid)]

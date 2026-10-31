@@ -33,6 +33,8 @@ export type MatchRow = {
   teamScore: number;
   opponentScore: number;
   dcGuid: string | null;
+  forfeited: boolean;
+  forfeitedByThisTeam: boolean;
   weekMpr: number | null;
   weekPpr: number | null;
 };
@@ -175,6 +177,8 @@ export const getStandings = cached(async (seasonId: number, divisionFilter: stri
         teamScore: hs,
         opponentScore: as_,
         dcGuid: m.dcGuid ?? null,
+        forfeited: m.forfeitedByTeamId != null,
+        forfeitedByThisTeam: m.forfeitedByTeamId === m.homeTeamId,
         ...getWeekStats(m.homeTeamId),
       });
       if (!isBye) {
@@ -193,6 +197,8 @@ export const getStandings = cached(async (seasonId: number, divisionFilter: stri
         teamScore: as_,
         opponentScore: hs,
         dcGuid: m.dcGuid ?? null,
+        forfeited: m.forfeitedByTeamId != null,
+        forfeitedByThisTeam: m.forfeitedByTeamId === m.awayTeamId,
         ...getWeekStats(m.awayTeamId),
       });
       if (!isBye) {

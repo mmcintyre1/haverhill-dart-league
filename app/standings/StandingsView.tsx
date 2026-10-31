@@ -3,6 +3,7 @@ import SeasonSelector, { type SeasonOption } from "@/components/SeasonSelector";
 import DivisionSelector from "@/components/DivisionSelector";
 import { formatShortDate } from "@/lib/format";
 import { dcRecapUrl } from "@/lib/dartconnect";
+import { ForfeitBadge } from "@/app/components/ForfeitBadge";
 import { getDivisionsForSeason, getStandings } from "./data";
 
 // Shared render for both the bare (static, current-season) page and the
@@ -161,6 +162,9 @@ export default async function StandingsView({
                                       <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
                                     </svg>
                                   </a>
+                                )}
+                                {m.forfeited && (
+                                  <ForfeitBadge teamName={m.forfeitedByThisTeam ? undefined : m.opponent} />
                                 )}
                               </div>
                             </div>
