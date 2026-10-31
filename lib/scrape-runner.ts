@@ -9,7 +9,7 @@ import {
   fetchLineups,
   normalizeLineups,
   fetchTeamMatchHistory,
-  parseForfeitRecord,
+  parseNonDcMatch,
   fetchGameSegments,
   fetchMatchData,
   fetchMatchPlayerStats,
@@ -25,7 +25,7 @@ import {
   type DCMatchPlayerStats,
   type DCSeason,
   type DCForfeitSet,
-  type DCForfeitRecord,
+  type DCNonDcMatch,
 } from "./dartconnect";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -327,11 +327,11 @@ async function scrapePhase(
   const historyDebug: Record<string, number | string> = {};
   let sampleHistoryEntry: unknown = null;
 
-  // A whole-match forfeit is filed in match history with no recap to fetch
-  // (see parseForfeitRecord). Collect those records, plus the points each team
-  // earned in its *played* matches, so step I3 can place the result and
-  // cross-check it against DC's own standings.
-  const forfeitRecords = new Map<string, DCForfeitRecord>();
+  // A match entered by hand in DC's "Non-DC Match" form is filed in match
+  // history with no recap to fetch (see parseNonDcMatch). Collect those, plus
+  // the points each team earned in its *played* matches, so step I3 can place
+  // the result and cross-check it against DC's own standings.
+  const nonDcMatches = new Map<string, DCNonDcMatch>();
   const playedPointsByTeam = new Map<number, number>();
   const unreadableHistoryRows: string[] = [];
   let historyRowsSeen = 0;
@@ -380,16 +380,16 @@ async function scrapePhase(
       historyRowsSeen += history.length;
       if (!sampleHistoryEntry && history.length > 0) sampleHistoryEntry = history[0];
       for (const entry of history) {
-        const forfeitRecord = parseForfeitRecord(entry);
-        if (forfeitRecord) {
+        const nonDcMatch = parseNonDcMatch(entry);
+        if (nonDcMatch) {
           // Both teams' histories carry the same record, so key by DC's own id.
-          forfeitRecords.set(forfeitRecord.recordId, forfeitRecord);
+          nonDcMatches.set(nonDcMatch.recordId, nonDcMatch);
           continue;
         }
 
         const guid = entry.match_id;
         // A real recap guid is 24 hex characters. Anything else that isn't a
-        // forfeit record is something DC has started doing that we don't read
+        // non-DC match is something DC has started doing that we don't read
         // yet — report it rather than dropping it. Silently skipping these is
         // how a forfeited match stayed invisible for a week.
         if (!guid || !/^[0-9a-f]{24}$/i.test(guid)) {
@@ -1512,23 +1512,36 @@ async function scrapePhase(
 
   // ── I3. Award forfeited matches ─────────────────────────────────────────────
   // A forfeited match is never played on the boards, so DC has no recap for it
-  // and steps D-I never see it at all. DC drops the fixture from the lineups
-  // feed anyway (it considers it finished), which leaves our row frozen at
-  // whatever it was while still pending: 0-0 and "P". That is how a forfeited
-  // match shows as unplayed indefinitely.
+  // and steps D-I never see it at all. Whoever runs the league types the
+  // result into DC's "Edit Non-DC Match" form and assigns the points by hand.
+  // DC then drops the fixture from the lineups feed, because it considers it
+  // finished, which leaves our row frozen at whatever it was while still
+  // pending: 0-0 and "P". That is how a forfeited match shows as unplayed
+  // indefinitely.
   //
-  // What DC does file is a match history row with no recap_url, read by
-  // parseForfeitRecord. Every field on it that says *who* did what is derived
-  // from opponent_index, which is null on a forfeit — so it names the same
-  // team on both sides and reports the winner as having lost. Only two things
-  // on it can be trusted: the pair of team ids, and the pair of point values.
+  // ── The assumption worth knowing about ───────────────────────────────────
+  // That form has a Completion dropdown, and "Forfeit" is only one of its
+  // values — so a Non-DC match is not *necessarily* a forfeit. Nothing in any
+  // payload we can read exposes which value was chosen. We treat every Non-DC
+  // match as a forfeit because that is the only thing this league uses the
+  // form for, confirmed with the league admin. If that ever changes, this is
+  // the line that has to change with it, and the signal to go looking for is
+  // Completion.
+  //
+  // What DC files is a match history row with no recap_url, read by
+  // parseNonDcMatch. Every field on it that says *who* did what is derived
+  // from opponent_index, which is null here — so it names the same team on
+  // both sides and reports the winner as having lost. Only two things on it
+  // can be trusted: the pair of team ids, and the pair of point values.
   //
   // The orientation therefore comes from the fixture, not the record. DC's own
-  // schedule already told us which team is home, and op0 is invariably the
-  // home side: across this season `side === "Home"` coincides with
-  // `opponent_index === 0` on all 224 played history rows, and op0's points
-  // equal the stored home score on every match we hold. The forfeit record's
-  // own ordering is never relied on — its team ids only identify the fixture.
+  // schedule already told us which team is home, and op0 is the home side.
+  // That is confirmed at source: the Non-DC form shows Home HEAT 6, Away
+  // Splash 0 for the record whose op0_score is 6. It also holds across the
+  // season — `side === "Home"` coincides with `opponent_index === 0` on all
+  // 224 played history rows, and op0's points equal the stored home score on
+  // every match we hold. The record's own ordering is never relied on; its
+  // team ids only identify the fixture.
   //
   // No player stats come from any of this. There is no recap to read, and a
   // forfeited set contributes nothing but a result anyway (see "Forfeited
@@ -1540,8 +1553,8 @@ async function scrapePhase(
   // what the REG pass just found.
   if (historyRowsSeen > 0) await autoResolveAlert(targetSeasonId, null, "forfeit_unplaced");
 
-  if (forfeitRecords.size > 0) {
-    debug[`${phase}_forfeitRecords`] = forfeitRecords.size;
+  if (nonDcMatches.size > 0) {
+    debug[`${phase}_nonDcMatches`] = nonDcMatches.size;
 
     // Each team's DC standings total. The gap between that and the points it
     // took from played matches is what DC itself believes the forfeit was
@@ -1552,7 +1565,7 @@ async function scrapePhase(
       if (Number.isFinite(Number(t.id)) && Number.isFinite(pts)) dcPointsByTeam.set(Number(t.id), pts);
     }
 
-    for (const record of forfeitRecords.values()) {
+    for (const record of nonDcMatches.values()) {
       const [guidA, guidB] = record.teamGuids;
       const serialA = dcTeamToSerialId.get(guidA);
       const serialB = dcTeamToSerialId.get(guidB);
@@ -1661,6 +1674,40 @@ async function scrapePhase(
     }
   }
   debug[`${phase}_forfeitsAwarded`] = forfeitsAwarded;
+
+  // Did we find every hand-entered match DC has? Each competitor row carries
+  // both `matches` and `dcmatches`, and the gap between them is exactly the
+  // number of that team's results DartConnect didn't record itself. So DC
+  // tells us how many to expect, independently of whether its match history
+  // happened to hand us the row — which is the failure that hid this one.
+  // (REG only: those counts are regular-season totals.)
+  if (phase === "REG" && historyRowsSeen > 0) {
+    const placedByTeam = new Map<number, number>();
+    for (const record of nonDcMatches.values()) {
+      for (const dcId of record.teamGuids) placedByTeam.set(dcId, (placedByTeam.get(dcId) ?? 0) + 1);
+    }
+    const missing: string[] = [];
+    for (const t of teamCompetitors) {
+      const row = t as Record<string, unknown>;
+      const total = Number(row.matches);
+      const fromDc = Number(row.dcmatches);
+      if (!Number.isFinite(total) || !Number.isFinite(fromDc)) continue;
+      const expected = total - fromDc;
+      const found = placedByTeam.get(Number(t.id)) ?? 0;
+      if (expected > found) {
+        const name = decodeHtmlEntities(String(row.team_name ?? row.name ?? t.id)) ?? String(t.id);
+        missing.push(`${name} (DartConnect counts ${expected}, we found ${found})`);
+      }
+    }
+    if (missing.length > 0) {
+      await raiseAlert(
+        targetSeasonId, null, "forfeit_unplaced",
+        `DartConnect's standings say these teams have a result it didn't record itself — a forfeit entered by hand — ` +
+        `that isn't showing on the site: ${missing.join(", ")}. Their points and record here will be short until it is. ` +
+        `Check the match in DartConnect's Non-DC Match list.`
+      );
+    }
+  }
 
   // Only report on what this phase actually looked at. An alert raised with a
   // null matchId is resolved by type for the whole season, so a phase that

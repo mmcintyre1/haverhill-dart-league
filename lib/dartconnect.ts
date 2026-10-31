@@ -352,24 +352,30 @@ export interface DCMatchHistoryEntry {
   league_match_id?: number | null;
 }
 
-/** A match awarded without being played — one team forfeited the whole night.
- *  `points` is DC's own op0/op1 ordering, which carries the point split but
- *  NOT which team got which; see parseForfeitRecord. */
-export interface DCForfeitRecord {
+/** A match DC did not record: entered by hand in DC's "Edit Non-DC Match"
+ *  form rather than played on the boards. `points` is DC's own op0/op1
+ *  ordering, which carries the point split but not which team got which; see
+ *  parseNonDcMatch. */
+export interface DCNonDcMatch {
   recordId: string;             // DC's id for the record, e.g. "ol0000000000000000058216"
   date: string;                 // DC's "27 Oct 2026" format
   teamGuids: [number, number];
   points: [number, number];
 }
 
-/** Recognise a whole-match forfeit in a team's match history.
+/** Recognise a hand-entered "Non-DC Match" in a team's match history.
  *
- *  DC drops a fixture from the lineups feed once it considers it finished, and
- *  files the result in match history. A forfeited match has no match report, so
- *  the history row it files is unlike every other one:
+ *  DC's league admin has an "Edit Non-DC Match" form — division, home, away,
+ *  set score, match points, division standings points, and a Completion
+ *  dropdown (one value of which is "Forfeit"). Whoever runs the league fills
+ *  it in and assigns the points themselves. DC then drops the fixture from the
+ *  lineups feed, because it considers it finished, and files the result in
+ *  match history under an "ol…" id.
+ *
+ *  The row it files is unlike every other one:
  *
  *    - `match_id` is a placeholder ("ol0000000000000000058216"), not a 24-hex
- *      recap guid, and there is no `recap_url` — there is no recap to fetch.
+ *      recap guid, and there is no `recap_url` — there was no match to record.
  *    - `opponent_index` is null, because DC can't say which slot the queried
  *      team occupied without a report. Every field derived from it is then
  *      wrong: `side`, `team_score`, `opponent_score`, `outcome` and even
@@ -377,12 +383,17 @@ export interface DCForfeitRecord {
  *      the same team on both sides and reports the winner as having lost.
  *      None of them can be used.
  *    - `team_guid` / `other_team_guid` are correct and distinct, and
- *      `op0_score` / `op1_score` carry the real point split.
+ *      `op0_score` / `op1_score` carry the hand-entered point split.
+ *
+ *  Note what is NOT here: the Completion value. Nothing in any payload we can
+ *  read says whether the admin chose "Forfeit" or something else, so this
+ *  function does not claim to have found a forfeit — only a match DC didn't
+ *  record. Applying the league's own meaning to that is the caller's job
+ *  (see step I3 in scrape-runner).
  *
  *  So this returns only the parts that are trustworthy: the two teams, by
- *  their stable ids, and the two point values. Deciding which team gets which
- *  is the caller's job (see assignForfeitPoints in scrape-runner). */
-export function parseForfeitRecord(e: DCMatchHistoryEntry): DCForfeitRecord | null {
+ *  their stable ids, and the two point values. */
+export function parseNonDcMatch(e: DCMatchHistoryEntry): DCNonDcMatch | null {
   if (e.recap_url) return null;
   if (!e.match_id || /^[0-9a-f]{24}$/i.test(e.match_id)) return null;
   const a = Number(e.team_guid);
@@ -398,7 +409,6 @@ export function parseForfeitRecord(e: DCMatchHistoryEntry): DCForfeitRecord | nu
     points: [p0, p1],
   };
 }
-
 export interface DCGameTurnSide {
   name: string;
   turn_score: number | string | null; // number for 01 games; notation string for cricket (e.g. "T20, S18")
