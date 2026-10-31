@@ -1057,11 +1057,20 @@ async function scrapePhase(
     guidsByRealMatchId.get(realId)!.push(g);
   }
 
-  // Which 1-indexed set numbers a given recap actually contains. /matches/ and
-  // /games/ each carry set_index and either can come back thin, so take the
-  // union of both rather than trusting one.
+  // Which 1-indexed set numbers a given recap actually contains.
+  //
+  // /games/ is the authority here: it reports the sets of that session only.
+  // /matches/ cannot be mixed in, because on a split match it reports the
+  // sets of the WHOLE match. The second fragment of K&Q vs Berkeley (1 Sep)
+  // holds sets 4-11 and says total_sets: 8, yet its /matches/ segments list
+  // all of 1-11 — so unioning the two made the fragment look like it overlaps
+  // the first, the disjoint test below failed, and a match that should have
+  // merged to 8-3 stayed on the site as the 1-2 first fragment.
+  //
+  // /games/ can come back thin, and then we genuinely don't know: returning
+  // nothing makes the caller decline to merge, which is the safe direction.
   const setNumsForGuid = (g: string): number[] => {
-    const nums = new Set<number>(matchDataMap.get(g)?.setIndexes ?? []);
+    const nums = new Set<number>();
     for (const legs of segmentsMap.get(g) ?? []) {
       const si = legs[0]?.set_index;
       if (si != null && Number.isFinite(Number(si))) nums.add(Number(si));
