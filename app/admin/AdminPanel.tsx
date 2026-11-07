@@ -17,7 +17,7 @@ type Season = {
   lastScrapedAt: Date | null;
 };
 
-type TabId = "posts" | "refresh" | "scoring" | "alerts" | "documents" | "config";
+type TabId = "posts" | "refresh" | "history" | "scoring" | "alerts" | "documents" | "config";
 
 // ── Tab bar ──────────────────────────────────────────────────────────────────
 
@@ -25,6 +25,7 @@ function TabBar({ active, onChange }: { active: TabId; onChange: (t: TabId) => v
   const tabs: { id: TabId; label: string }[] = [
     { id: "posts", label: "News Posts" },
     { id: "refresh", label: "Data Refresh" },
+    { id: "history", label: "Scrape History" },
     { id: "scoring", label: "Scoring" },
     { id: "alerts", label: "Alerts" },
     { id: "documents", label: "Documents" },
@@ -1818,6 +1819,293 @@ Why (optional, shown in the list):`,
   );
 }
 
+// ── Scrape history tab ────────────────────────────────────────────────────────
+
+type ScrapePhaseSummary = {
+  phase: string;
+  teams: number | null;
+  teamsFailed: number;
+  recapsLoaded: number | null;
+  recapsFailed: number | null;
+  scoresWritten: number | null;
+  forfeitsAwarded: number | null;
+  playersUpdated: number | null;
+  nameDriftResolved: number | null;
+  ghostsRemoved: number | null;
+  sessionError: string | null;
+};
+
+type ScrapeSeasonSummary = {
+  key: string;
+  ok: boolean;
+  error: string | null;
+  phases: ScrapePhaseSummary[];
+};
+
+type ScrapeRun = {
+  id: number;
+  createdAt: string;
+  triggeredBy: string;
+  status: string;
+  playersUpdated: number;
+  matchesUpdated: number;
+  errorMessage: string | null;
+  health: "clean" | "warnings" | "failed" | "unknown";
+  warnings: string[];
+  seasons: ScrapeSeasonSummary[];
+};
+
+const HEALTH_STYLES: Record<ScrapeRun["health"], { rail: string; dot: string; label: string; text: string }> = {
+  clean:    { rail: "bg-emerald-500/70", dot: "bg-emerald-400", label: "Clean",    text: "text-emerald-400" },
+  warnings: { rail: "bg-amber-500/70",   dot: "bg-amber-400",   label: "Warnings", text: "text-amber-400" },
+  failed:   { rail: "bg-rose-500/70",    dot: "bg-rose-400",    label: "Failed",   text: "text-rose-400" },
+  unknown:  { rail: "bg-slate-700",      dot: "bg-slate-600",   label: "No detail",text: "text-slate-500" },
+};
+
+const TRIGGER_LABELS: Record<string, string> = {
+  scheduled: "Scheduled",
+  manual: "Manual",
+};
+
+function formatRunTime(iso: string): { absolute: string; relative: string } {
+  const d = new Date(iso);
+  const absolute = d.toLocaleString("en-GB", {
+    day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+  const mins = Math.round((Date.now() - d.getTime()) / 60000);
+  const relative =
+    mins < 1 ? "just now" :
+    mins < 60 ? `${mins}m ago` :
+    mins < 60 * 24 ? `${Math.round(mins / 60)}h ago` :
+    mins < 60 * 24 * 30 ? `${Math.round(mins / (60 * 24))}d ago` :
+    `${Math.round(mins / (60 * 24 * 30))}mo ago`;
+  return { absolute, relative };
+}
+
+/** One number with its name under it. Dashes when the run didn't record it,
+ *  so an old run missing a counter reads as "not measured" rather than zero. */
+function Stat({ label, value, tone }: { label: string; value: number | null; tone?: "good" | "bad" | "muted" }) {
+  const colour =
+    value == null ? "text-slate-600" :
+    tone === "bad" && value > 0 ? "text-rose-400" :
+    tone === "good" && value > 0 ? "text-emerald-400" :
+    tone === "muted" ? "text-slate-400" : "text-slate-200";
+  return (
+    <div className="min-w-0">
+      <div className={`text-sm font-semibold tabular-nums ${colour}`}>{value == null ? "–" : value}</div>
+      <div className="text-[0.6rem] uppercase tracking-wider text-slate-600 truncate">{label}</div>
+    </div>
+  );
+}
+
+function PhaseRow({ p }: { p: ScrapePhaseSummary }) {
+  return (
+    <div className="rounded-md border border-slate-800 bg-slate-950/40 px-3 py-2.5">
+      <div className="flex items-center gap-2 mb-2">
+        <span className="text-[0.65rem] font-semibold uppercase tracking-wider text-slate-400">
+          {p.phase === "REG" ? "Regular season" : p.phase === "POST" ? "Playoffs" : p.phase}
+        </span>
+        {p.sessionError && (
+          <span className="text-[0.6rem] uppercase tracking-wider text-rose-400 font-semibold">No session</span>
+        )}
+      </div>
+      {p.sessionError ? (
+        <p className="text-xs text-rose-300/80 leading-relaxed">{p.sessionError}</p>
+      ) : (
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-x-4 gap-y-3">
+          <Stat label="Teams read" value={p.teams} tone="muted" />
+          <Stat label="Teams failed" value={p.teams == null ? null : p.teamsFailed} tone="bad" />
+          <Stat label="Recaps" value={p.recapsLoaded} tone="muted" />
+          <Stat label="Recaps failed" value={p.recapsFailed} tone="bad" />
+          <Stat label="Scores written" value={p.scoresWritten} />
+          <Stat label="Forfeits" value={p.forfeitsAwarded} tone="muted" />
+        </div>
+      )}
+      {!p.sessionError && (p.nameDriftResolved || p.ghostsRemoved) ? (
+        <div className="mt-2 flex flex-wrap gap-x-4 text-[0.65rem] text-slate-500">
+          {p.nameDriftResolved ? <span>{p.nameDriftResolved} misspelled name{p.nameDriftResolved === 1 ? "" : "s"} matched to a player</span> : null}
+          {p.ghostsRemoved ? <span>{p.ghostsRemoved} duplicate fixture{p.ghostsRemoved === 1 ? "" : "s"} removed</span> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RunRow({ run, secret }: { run: ScrapeRun; secret: string }) {
+  const [open, setOpen] = useState(false);
+  const [raw, setRaw] = useState<string | null>(null);
+  const [rawOpen, setRawOpen] = useState(false);
+  const style = HEALTH_STYLES[run.health];
+  const { absolute, relative } = formatRunTime(run.createdAt);
+
+  async function loadRaw() {
+    setRawOpen(!rawOpen);
+    if (raw !== null) return;
+    const res = await fetch(`/api/admin/scrape-log?id=${run.id}`, {
+      headers: secret ? { Authorization: `Bearer ${secret}` } : {},
+    });
+    const json = res.ok ? await res.json() : { error: "Couldn't load this run's detail." };
+    setRaw(JSON.stringify(json.debug ?? json, null, 2));
+  }
+
+  return (
+    <div className="relative flex gap-3 border-t border-slate-800/70 first:border-t-0">
+      <span className={`absolute left-0 top-0 bottom-0 w-[3px] ${style.rail}`} aria-hidden />
+      <div className="flex-1 min-w-0 pl-4 pr-2 py-3">
+        <button
+          onClick={() => setOpen(!open)}
+          className="w-full text-left group"
+          aria-expanded={open}
+        >
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className={`text-[0.6rem] transition-transform duration-150 text-slate-600 ${open ? "rotate-90" : ""}`}>▸</span>
+            <span className="text-sm font-medium text-slate-200 tabular-nums">{absolute}</span>
+            <span className="text-xs text-slate-600">{relative}</span>
+            <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[0.6rem] uppercase tracking-wider text-slate-400">
+              {TRIGGER_LABELS[run.triggeredBy] ?? run.triggeredBy}
+            </span>
+            <span className={`ml-auto flex items-center gap-1.5 text-[0.65rem] font-semibold uppercase tracking-wider ${style.text}`}>
+              <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
+              {style.label}
+            </span>
+          </div>
+
+          <div className="mt-2 flex items-center gap-5 pl-5">
+            <Stat label="Players updated" value={run.playersUpdated} tone="muted" />
+            <Stat label="Matches updated" value={run.matchesUpdated} tone="muted" />
+          </div>
+
+          {run.warnings.length > 0 && (
+            <ul className="mt-2 pl-5 space-y-0.5">
+              {run.warnings.slice(0, open ? run.warnings.length : 2).map((w, i) => (
+                <li key={i} className="text-xs text-amber-500/90 leading-relaxed">{w}</li>
+              ))}
+              {!open && run.warnings.length > 2 && (
+                <li className="text-xs text-slate-600">+{run.warnings.length - 2} more</li>
+              )}
+            </ul>
+          )}
+          {run.errorMessage && (
+            <p className="mt-2 pl-5 text-xs text-rose-300/90 leading-relaxed">{run.errorMessage}</p>
+          )}
+        </button>
+
+        {open && (
+          <div className="mt-3 pl-5 space-y-3">
+            {run.health === "unknown" && (
+              <p className="text-xs text-slate-600">
+                This run predates the per-season detail the scraper now records, so there is
+                nothing here to confirm it read everything.
+              </p>
+            )}
+            {run.seasons.map((s) => (
+              <div key={s.key}>
+                <div className="flex items-center gap-2 mb-1.5">
+                  <span className="text-xs font-semibold text-slate-300">{s.key}</span>
+                  {!s.ok && <span className="text-[0.6rem] uppercase tracking-wider text-rose-400 font-semibold">Failed</span>}
+                </div>
+                {s.error && <p className="mb-2 text-xs text-rose-300/90 leading-relaxed">{s.error}</p>}
+                <div className="space-y-2">
+                  {s.phases.map((p) => <PhaseRow key={p.phase} p={p} />)}
+                </div>
+              </div>
+            ))}
+
+            <div>
+              <button
+                onClick={loadRaw}
+                className="text-xs text-slate-500 hover:text-slate-300 transition-colors"
+              >
+                {rawOpen ? "Hide" : "Show"} raw record
+              </button>
+              {rawOpen && (
+                <pre className="mt-2 max-h-80 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-3 text-[0.7rem] leading-relaxed text-slate-400 font-mono">
+                  {raw ?? "Loading…"}
+                </pre>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ScrapeHistoryTab({ secret }: { secret: string }) {
+  const [runs, setRuns] = useState<ScrapeRun[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const limit = 20;
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    fetch(`/api/admin/scrape-log?page=${page}&limit=${limit}`, {
+      headers: secret ? { Authorization: `Bearer ${secret}` } : {},
+    })
+      .then((r) => (r.ok ? r.json() : { runs: [], total: 0 }))
+      .then((j) => {
+        if (cancelled) return;
+        setRuns(j.runs ?? []);
+        setTotal(j.total ?? 0);
+        setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [page, secret]);
+
+  const pages = Math.max(1, Math.ceil(total / limit));
+  const first = total === 0 ? 0 : (page - 1) * limit + 1;
+  const last = Math.min(page * limit, total);
+
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-4 mb-4">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-200">Scrape history</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Every data refresh, and what it actually changed. A run can finish without
+            errors and still not have read everything — those show as warnings.
+          </p>
+        </div>
+        <span className="shrink-0 text-xs text-slate-600 tabular-nums">
+          {total === 0 ? "No runs" : `${first}–${last} of ${total}`}
+        </span>
+      </div>
+
+      {loading ? (
+        <p className="text-sm text-slate-500 py-8 text-center">Loading…</p>
+      ) : runs.length === 0 ? (
+        <p className="text-sm text-slate-500 py-8 text-center">No scrapes recorded yet.</p>
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-slate-800 bg-slate-900/40">
+          {runs.map((run) => <RunRow key={run.id} run={run} secret={secret} />)}
+        </div>
+      )}
+
+      {pages > 1 && (
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <button
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={page === 1}
+            className="rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors"
+          >
+            ← Newer
+          </button>
+          <span className="text-xs text-slate-500 tabular-nums">Page {page} of {pages}</span>
+          <button
+            onClick={() => setPage((p) => Math.min(pages, p + 1))}
+            disabled={page >= pages}
+            className="rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors"
+          >
+            Older →
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Main panel ────────────────────────────────────────────────────────────────
 
 export default function AdminPanel({ seasons, secret }: { seasons: Season[]; secret: string }) {
@@ -1828,6 +2116,7 @@ export default function AdminPanel({ seasons, secret }: { seasons: Season[]; sec
       <TabBar active={tab} onChange={setTab} />
       {tab === "posts"    ? <PostsTab secret={secret} /> :
        tab === "refresh"  ? <RefreshTab seasons={seasons} secret={secret} /> :
+       tab === "history"  ? <ScrapeHistoryTab secret={secret} /> :
        tab === "scoring"  ? <ScoringTab seasons={seasons} secret={secret} /> :
        tab === "alerts"   ? <AlertsTab seasons={seasons} secret={secret} /> :
        tab === "documents"? <DocumentsTab secret={secret} /> :
