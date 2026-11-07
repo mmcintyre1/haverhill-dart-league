@@ -2034,6 +2034,9 @@ function RunRow({ run, secret }: { run: ScrapeRun; secret: string }) {
 function ScrapeHistoryTab({ secret }: { secret: string }) {
   const [runs, setRuns] = useState<ScrapeRun[]>([]);
   const [total, setTotal] = useState(0);
+  const [totalAll, setTotalAll] = useState(0);
+  const [totalProblems, setTotalProblems] = useState(0);
+  const [filter, setFilter] = useState<"all" | "problems">("all");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const limit = 20;
@@ -2041,7 +2044,8 @@ function ScrapeHistoryTab({ secret }: { secret: string }) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetch(`/api/admin/scrape-log?page=${page}&limit=${limit}`, {
+    const query = `page=${page}&limit=${limit}${filter === "problems" ? "&filter=problems" : ""}`;
+    fetch(`/api/admin/scrape-log?${query}`, {
       headers: secret ? { Authorization: `Bearer ${secret}` } : {},
     })
       .then((r) => (r.ok ? r.json() : { runs: [], total: 0 }))
@@ -2049,10 +2053,18 @@ function ScrapeHistoryTab({ secret }: { secret: string }) {
         if (cancelled) return;
         setRuns(j.runs ?? []);
         setTotal(j.total ?? 0);
+        setTotalAll(j.totalAll ?? 0);
+        setTotalProblems(j.totalProblems ?? 0);
         setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [page, secret]);
+  }, [page, filter, secret]);
+
+  function changeFilter(next: "all" | "problems") {
+    if (next === filter) return;
+    setFilter(next);
+    setPage(1); // page 3 of everything is rarely page 3 of the problems
+  }
 
   const pages = Math.max(1, Math.ceil(total / limit));
   const first = total === 0 ? 0 : (page - 1) * limit + 1;
@@ -2073,10 +2085,35 @@ function ScrapeHistoryTab({ secret }: { secret: string }) {
         </span>
       </div>
 
+      <div className="mb-3 flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950/40 p-1 w-fit">
+        {([
+          { id: "all" as const, label: "All runs", count: totalAll },
+          { id: "problems" as const, label: "Problems only", count: totalProblems },
+        ]).map(({ id, label, count }) => (
+          <button
+            key={id}
+            onClick={() => changeFilter(id)}
+            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+              filter === id ? "bg-slate-800 text-slate-100" : "text-slate-500 hover:text-slate-300"
+            }`}
+          >
+            {label}
+            <span className={`ml-1.5 tabular-nums ${filter === id ? "text-slate-400" : "text-slate-600"}`}>{count}</span>
+          </button>
+        ))}
+      </div>
+
       {loading ? (
         <p className="text-sm text-slate-500 py-8 text-center">Loading…</p>
       ) : runs.length === 0 ? (
-        <p className="text-sm text-slate-500 py-8 text-center">No scrapes recorded yet.</p>
+        <p className="text-sm text-slate-500 py-8 text-center">
+          {filter === "problems" ? "No runs had problems. " : "No scrapes recorded yet."}
+          {filter === "problems" && (
+            <button onClick={() => changeFilter("all")} className="text-amber-500 hover:text-amber-400 transition-colors">
+              Show all runs
+            </button>
+          )}
+        </p>
       ) : (
         <div className="overflow-hidden rounded-lg border border-slate-800 bg-slate-900/40">
           {runs.map((run) => <RunRow key={run.id} run={run} secret={secret} />)}

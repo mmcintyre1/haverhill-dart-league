@@ -267,6 +267,13 @@ export const scrapeLog = pgTable("scrape_log", {
   matchesUpdated: integer("matches_updated").default(0),
   errorMessage: text("error_message"),
   debugJson: text("debug_json"),
+  // Whether the run was actually any good, decided from its own counters at
+  // the time it was written (see lib/scrape-summary.ts). Stored rather than
+  // derived on read so the history list can filter and page in SQL instead of
+  // parsing every debug blob in the table. Null only on rows written before
+  // this existed and never backfilled.
+  health: text("health"),
+  warnings: text("warnings"), // JSON array of plain-language problems
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 

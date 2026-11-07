@@ -1,4 +1,5 @@
 import { eq, and, or, inArray, isNull } from "drizzle-orm";
+import { summariseScrapeDebug } from "./scrape-summary";
 import { db, seasons, divisions, teams, players, playerStats, playerWeekStats, matches, scrapeLog, playerSeasonTeams, scoringConfig, adminAlerts, playerStatAdjustments } from "./db";
 import { parseCricketNotable, gameType, setWinner, guidToFakeId, parseDcMatchId, normalizeName } from "./scrape-utils";
 import { weekKeyToISODate } from "./format";
@@ -2268,6 +2269,11 @@ export async function runScrape(
   }
   debug.seasonResults = seasonResults;
 
+  // Judge the run now, while it's being written. "success" here only means
+  // runScrape reached this line — it has said that through a week of scrapes
+  // that read nothing at all. The real verdict goes in beside it.
+  const summary = summariseScrapeDebug(debug, "success");
+
   await db.insert(scrapeLog).values({
     seasonId: activeSeason?.id,
     triggeredBy,
@@ -2275,6 +2281,8 @@ export async function runScrape(
     playersUpdated: totalPlayersUpdated,
     matchesUpdated: totalMatchesUpdated,
     debugJson: JSON.stringify(debug),
+    health: summary.health,
+    warnings: JSON.stringify(summary.warnings),
   });
 
   return {
