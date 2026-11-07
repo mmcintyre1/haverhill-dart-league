@@ -87,6 +87,9 @@ export interface DCMatch {
 
 // ─── CSRF / session helpers ───────────────────────────────────────────────────
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sessionRetryDelaysMs = [1000, 3000, 8000];
+
 function extractCookieValue(setCookieHeaders: string[], name: string): string {
   for (const header of setCookieHeaders) {
     const parts = header.split(";");
@@ -100,37 +103,65 @@ function extractCookieValue(setCookieHeaders: string[], name: string): string {
   return "";
 }
 
+/** Establish a session by reading the cookies DC sets on the league page.
+ *
+ *  This used to return whatever it found, including nothing. When the league
+ *  page comes back throttled, or from a cache, it carries no Set-Cookie at all
+ *  — and an empty token is not an error to DC, it is a CSRF mismatch on every
+ *  single call that follows. One scrape lost all 30 teams' playoff history
+ *  that way: the regular-season pass succeeded, the playoff pass asked for a
+ *  fresh session immediately afterwards, got nothing, and then reported 30
+ *  separate "DartConnect wouldn't return this team's match history" alerts as
+ *  though each team were the problem.
+ *
+ *  So: retry, because the cause is throttling and it passes, and fail loudly
+ *  with the real reason rather than handing back credentials that cannot work. */
 async function getCSRFCookies(): Promise<{ xsrf: string; session: string }> {
-  const res = await fetch(`${DC_BASE}/league/${LEAGUE_ID}`, {
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
-      Accept: "text/html,application/xhtml+xml",
-    },
-  });
+  let lastWhy = "";
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(`${DC_BASE}/league/${LEAGUE_ID}`, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml",
+      },
+      cache: "no-store",
+    });
 
-  const raw = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
-  // Node 18+: getSetCookie returns array; fallback to set-cookie header
-  const setCookieRaw =
-    raw.length > 0
-      ? raw
-      : (res.headers.get("set-cookie") ?? "").split(",").map((s) => s.trim());
+    const raw = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+    // Node 18+: getSetCookie returns array; fallback to set-cookie header
+    const setCookieRaw =
+      raw.length > 0
+        ? raw
+        : (res.headers.get("set-cookie") ?? "").split(",").map((s) => s.trim());
 
-  const xsrf = extractCookieValue(setCookieRaw, "XSRF-TOKEN");
-  // Session cookie name may change; find whatever tv_session_* is set
-  let session = "";
-  for (const h of setCookieRaw) {
-    const match = h.match(/^(tv_session_\w+)=([^;]+)/);
-    if (match) {
-      session = `${match[1]}=${match[2]}`;
-      break;
+    const xsrf = extractCookieValue(setCookieRaw, "XSRF-TOKEN");
+    // Session cookie name may change; find whatever tv_session_* is set
+    let session = "";
+    for (const h of setCookieRaw) {
+      const match = h.match(/^(tv_session_\w+)=([^;]+)/);
+      if (match) {
+        session = `${match[1]}=${match[2]}`;
+        break;
+      }
     }
+
+    if (res.ok && xsrf && session) return { xsrf, session };
+
+    lastWhy = !res.ok
+      ? `league page returned ${res.status}`
+      : `league page set no ${[!xsrf && "XSRF-TOKEN", !session && "session"].filter(Boolean).join(" or ")} cookie`;
+
+    if (attempt >= sessionRetryDelaysMs.length) {
+      throw new Error(
+        `Could not start a DartConnect session: ${lastWhy}. Every call made with it would fail as a ` +
+        `CSRF mismatch, so none were attempted. Usually DC throttling — retry shortly.`
+      );
+    }
+    console.warn(`getCSRFCookies: ${lastWhy}, retrying in ${sessionRetryDelaysMs[attempt]}ms (attempt ${attempt + 1})`);
+    await sleep(sessionRetryDelaysMs[attempt]);
   }
-
-  return { xsrf, session };
 }
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** DC throttles this API. A full scrape makes one call per team, and the last
  *  team in the loop was reliably getting "429 Too Many Attempts" on every run —
@@ -142,8 +173,14 @@ async function dcPost<T>(
   body: object,
   cookies?: { xsrf: string; session: string }
 ): Promise<T> {
-  const { xsrf, session } = cookies ?? (await getCSRFCookies());
-  const xsrfDecoded = decodeURIComponent(xsrf);
+  // Held, not copied: a session refreshed below is written back here so the
+  // caller's remaining calls use it too. Step C shares one session across all
+  // 30 teams, and re-establishing it per team would double the request count
+  // DC is already throttling.
+  const held = cookies ?? (await getCSRFCookies());
+  let xsrf = held.xsrf;
+  let session = held.session;
+  let xsrfDecoded = decodeURIComponent(xsrf);
 
   const delaysMs = [2000, 5000, 10000];
   for (let attempt = 0; ; attempt++) {
@@ -172,6 +209,27 @@ async function dcPost<T>(
       console.warn(`dcPost: 429 on ${path}, retrying in ${waitMs}ms (attempt ${attempt + 1})`);
       await sleep(waitMs);
       continue;
+    }
+
+    // 419 is Laravel for "your CSRF token doesn't match this session" — the
+    // session expired, or was never valid. Retrying with the same credentials
+    // can only fail again, so get a new session and retry with that.
+    if (res.status === 419 && attempt < delaysMs.length) {
+      console.warn(`dcPost: 419 (session rejected) on ${path}, re-establishing session (attempt ${attempt + 1})`);
+      try {
+        const fresh = await getCSRFCookies();
+        held.xsrf = fresh.xsrf;
+        held.session = fresh.session;
+        xsrf = fresh.xsrf;
+        session = fresh.session;
+        xsrfDecoded = decodeURIComponent(xsrf);
+        continue;
+      } catch (e) {
+        throw new Error(
+          `DC rejected the session on ${path} and a new one could not be started: ` +
+          `${e instanceof Error ? e.message : String(e)}`
+        );
+      }
     }
 
     throw new Error(`DC API error ${res.status} on ${path}: ${await res.text()}`);

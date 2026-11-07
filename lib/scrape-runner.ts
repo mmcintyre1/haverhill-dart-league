@@ -339,7 +339,31 @@ async function scrapePhase(
   // One session for the whole loop. This used to re-fetch cookies twice per
   // team, which meant 4 requests per team instead of 2 — half of DC's rate
   // budget spent re-establishing a session that never changes.
-  const sessionCookies = await getCSRFCookies();
+  //
+  // If DC won't give us one at all, every call in this phase would fail as a
+  // CSRF mismatch. Say that once, as itself, rather than letting 30 teams each
+  // report it as their own missing history — and don't throw, because an
+  // uncaught failure here abandons the whole season and scrape_log records
+  // "success" regardless, so nobody would hear about it.
+  //
+  // Deliberately never auto-resolved: resolving by type would let whichever
+  // phase ran last clear what the other just raised. Dismiss it instead; it
+  // re-fires on its own if it happens again.
+  let sessionCookies: { xsrf: string; session: string };
+  try {
+    sessionCookies = await getCSRFCookies();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    debug[`${phase}_sessionError`] = msg;
+    console.log(`[scrape] ${phase} could not start a DC session: ${msg}`);
+    await raiseAlert(
+      targetSeasonId, null, "dc_session_failed",
+      `DartConnect wouldn't start a session for the ${phase === "REG" ? "regular season" : "playoff"} pass, so ` +
+      `nothing was refreshed from it on this run. Everything already on the site is unchanged — it is not wrong, ` +
+      `just not newer. Usually DC throttling; re-run Data Refresh in a few minutes. (${msg})`
+    );
+    return { playersUpdated: 0, matchScoresUpdated: 0 };
+  }
 
   // Clear last run's fetch failures up front; any that recur are re-raised
   // below. (These alerts aren't tied to a match, so they can't be resolved
