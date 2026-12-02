@@ -683,6 +683,29 @@ async function scrapePhase(
   const isForfeitedSet = (guid: string, setNum: number | null | undefined): boolean =>
     setNum != null && (forfeitsByGuid.get(guid) ?? []).some((f) => f.setNum === setNum);
 
+  // ── Which match row an alert is allowed to name ──────────────────────────────
+  // admin_alerts.match_id is a foreign key, so an alert may only ever point at
+  // a row we actually hold. DC's league_match_id names one *only* when the
+  // schedule endpoint gave us that row: an archived season returns no lineups
+  // at all, so all of its rows are history-only and keyed by
+  // guidToFakeId(guid) instead. Passing DC's id then violated the foreign key
+  // and the failed insert took the whole season's scrape down with it — which
+  // is why Spring 2026 could not be rescraped at all, while Fall (whose
+  // lineups do resolve) never hit it. Resolve by the recap guid, which is
+  // unique on matches, and only fall back to DC's id if we really hold it.
+  const localMatchIds = new Set<number>();
+  const localIdByGuid = new Map<string, number>();
+  for (const r of await db
+    .select({ id: matches.id, dcGuid: matches.dcGuid })
+    .from(matches)
+    .where(eq(matches.seasonId, targetSeasonId))) {
+    localMatchIds.add(r.id);
+    if (r.dcGuid) localIdByGuid.set(r.dcGuid, r.id);
+  }
+  /** The id of our own row for this recap, or null when we hold none yet. */
+  const alertableMatchId = (g: string, dcMatchId: number | null): number | null =>
+    localIdByGuid.get(g) ?? (dcMatchId != null && localMatchIds.has(dcMatchId) ? dcMatchId : null);
+
   // ── E. Build player accumulators from segments ──────────────────────────────
   const accumByName = new Map<string, PlayerAccum>();
   // Same accumulators, indexed by DC player id. The per-turn data in /games/
@@ -882,7 +905,7 @@ async function scrapePhase(
     // which meant they ran against a partially-built accumulator on every
     // set and could flip-flop between raising and auto-resolving within a
     // single scrape run.
-    const alertMatchId = matchDataMap.get(guid)?.matchInfo?.league_match_id ?? null;
+    const alertMatchId = alertableMatchId(guid, matchDataMap.get(guid)?.matchInfo?.league_match_id ?? null);
 
     // A player can't legitimately appear for both teams in one match — this
     // is always a DC lineup entry mistake (wrong name assigned to a slot),
@@ -1163,6 +1186,8 @@ async function scrapePhase(
     const matchData = matchDataMap.get(guid);
     const matchInfo = matchData?.matchInfo;
     const realMatchId = matchInfo?.league_match_id ?? null;
+    // For alerts only; the real-row logic below still needs realMatchId itself.
+    const alertMatchId = alertableMatchId(guid, realMatchId);
 
     // Split match (see splitMerges above): every fragment folds into the
     // canonical one, which reads scores, forfeits and set tallies across all of
@@ -1247,10 +1272,10 @@ async function scrapePhase(
     // correction hasn't been mirrored with a player-level stat correction
     // yet — worth a human look either way, so keep flagging it even though
     // the displayed score above already uses the trustworthy source.
-    await autoResolveAlert(targetSeasonId, realMatchId, "score_mismatch");
+    await autoResolveAlert(targetSeasonId, alertMatchId, "score_mismatch");
     if (homeLP != null && awayLP != null && (segHomeScore !== homeLP || segAwayScore !== awayLP)) {
       await raiseAlert(
-        targetSeasonId, realMatchId, "score_mismatch",
+        targetSeasonId, alertMatchId, "score_mismatch",
         `${homeTeamNameStr} vs ${awayTeamNameStr}: leg-by-leg tally ${segHomeScore}-${segAwayScore} doesn't match DC's official ` +
         `league points ${homeLP}-${awayLP} — this match's segments data may be incomplete or a ` +
         `manual DC correction may need a matching player-level correction here too. Verify manually.`,
@@ -1320,7 +1345,7 @@ async function scrapePhase(
         : [];
 
       if (winningPlayers.length > 0) {
-        await autoResolveAlert(targetSeasonId, realMatchId, "forfeit");
+        await autoResolveAlert(targetSeasonId, alertMatchId, "forfeit");
         const type = gameType(fs!.gameLabel ?? "");
         if (type === "crkt" || type === "601" || type === "501") {
           const forfeitingTeamName = fs!.homeWin ? awayTeamNameStr : homeTeamNameStr;
@@ -1343,14 +1368,14 @@ async function scrapePhase(
           }
         }
       } else {
-        await raiseAlert(targetSeasonId, realMatchId, "forfeit", `${homeTeamNameStr} vs ${awayTeamNameStr}: ${message}`, guid);
+        await raiseAlert(targetSeasonId, alertMatchId, "forfeit", `${homeTeamNameStr} vs ${awayTeamNameStr}: ${message}`, guid);
       }
     }
     if (forfeits.length === 0) {
       // DC's own forfeit record cleared (or never had one) — if a forfeit
       // was flagged on a prior scrape and this rescrape doesn't see it
       // anymore, it's been corrected/removed on DC's side.
-      await autoResolveAlert(targetSeasonId, realMatchId, "forfeit");
+      await autoResolveAlert(targetSeasonId, alertMatchId, "forfeit");
     }
 
     if (isDuplicateGuid) {
@@ -1363,7 +1388,7 @@ async function scrapePhase(
         ? `${existingScore.home}-${existingScore.away} (currently displayed on the site)`
         : `a result DartConnect hasn't finished saving yet`;
       await raiseAlert(
-        targetSeasonId, realMatchId, "duplicate_history_entry",
+        targetSeasonId, alertMatchId, "duplicate_history_entry",
         `${homeTeamNameStr} vs ${awayTeamNameStr}: DartConnect has two separate, unmerged recaps for this match — one shows ` +
         `${displayedDesc}, the other shows ${homeScore}-${awayScore}. ` +
         `This usually means the match was exited and resumed as a separate session in DC. Check DartConnect for the real result — ` +
@@ -1374,7 +1399,7 @@ async function scrapePhase(
     } else {
       // Only one recap claims this match now — if DC merged a previously
       // duplicate pair, this rescrape naturally lands here instead.
-      await autoResolveAlert(targetSeasonId, realMatchId, "duplicate_history_entry");
+      await autoResolveAlert(targetSeasonId, alertMatchId, "duplicate_history_entry");
     }
 
     // For REG: update scores on lineup-sourced rows (scores only — dcGuid is set
