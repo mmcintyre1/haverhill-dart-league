@@ -54,6 +54,13 @@ export const getStandings = cached(async (seasonId: number, divisionFilter: stri
       .where(
         and(
           eq(matches.seasonId, seasonId),
+          // The division table is the regular season only. Playoff results are
+          // a separate competition and DC keeps them out of its standings; we
+          // had no phase filter at all, so every Spring 2026 playoff team was
+          // inflated here (Tips to Trips showed 130 pts and 14-4 against DC's
+          // 108 and 12-2). Spring's pre-restructure rows predate season_status
+          // and are untagged, so NULL counts as regular season too.
+          or(isNull(matches.seasonStatus), eq(matches.seasonStatus, "REG")),
           or(
             eq(matches.status, "C"),
             gt(matches.homeScore!, 0),
@@ -183,8 +190,14 @@ export const getStandings = cached(async (seasonId: number, divisionFilter: stri
       });
       if (!isBye) {
         home.pts += hs;
+        // A drawn match is neither a win nor a loss. The old unconditional
+        // `else` booked it as a loss, which put HEAT at 4-7 and Splash at
+        // 0-11 after their 5-5 on 1 Sep, against DC's 4-6 and 0-10. DC counts
+        // a draw as half a win in `win_points`; it is simply left out of both
+        // columns here, so wins + losses is matches decided, not matches
+        // played, and the win % below divides by the decided ones.
         if (hs > as_) home.wins++;
-        else home.losses++;
+        else if (as_ > hs) home.losses++;
       }
     }
     if (away && m.awayTeamId) {
@@ -203,8 +216,9 @@ export const getStandings = cached(async (seasonId: number, divisionFilter: stri
       });
       if (!isBye) {
         away.pts += as_;
+        // See the home side above: a draw is left out of both columns.
         if (as_ > hs) away.wins++;
-        else away.losses++;
+        else if (hs > as_) away.losses++;
       }
     }
   }
