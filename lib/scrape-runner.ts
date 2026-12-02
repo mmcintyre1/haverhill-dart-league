@@ -569,6 +569,14 @@ async function scrapePhase(
   debug[`${phase}_fetchFailures`] = fetchFailures.length;
   debug[`${phase}_fetchFailureSample`] = [...new Set(fetchFailures)].slice(0, 3);
 
+  // Did we get every recap this phase depends on? Player stats are rebuilt
+  // from the recaps, so a partial read means the accumulators are missing
+  // whole nights for whoever played in the matches that failed.
+  const recapsComplete =
+    guids.length === 0 ||
+    (segmentsMap.size === guids.length && matchPlayerStatsMap.size === guids.length);
+  debug[`${phase}_recapsComplete`] = recapsComplete;
+
   if (guids.length > 0 && segmentsMap.size < guids.length) {
     const missed = guids.length - segmentsMap.size;
     await raiseAlert(
@@ -1128,6 +1136,9 @@ async function scrapePhase(
     return [...nums].sort((a, b) => a - b);
   };
 
+  // Matches left alone this run because their recap could not be read.
+  let matchesSkippedUnread = 0;
+
   // Decide which multi-recap matches are *split* matches that should be
   // combined, versus redos that should stay flagged.
   //
@@ -1172,6 +1183,19 @@ async function scrapePhase(
   }
 
   for (const [guid, meta] of matchMeta) {
+    // This match's own recap has to be in hand before its score is rewritten.
+    // The score comes from DC's league points when /matches/ loaded and falls
+    // back to the leg-by-leg tally from /games/ when it didn't — and that
+    // fallback, computed from segments we only partly read, writes a score
+    // that is simply too low. During DartConnect's 525 outage on 2 Dec 2026
+    // this put seven matches on the site short of their 11 sets, including
+    // Wire Thrashers vs Bulldogs at 4-4, and moved nine teams off DC's
+    // standings. Skipping the match leaves the result we already had, which
+    // was right; the next run that can read it updates it.
+    if (!segmentsMap.has(guid) || !matchDataMap.has(guid)) {
+      matchesSkippedUnread++;
+      continue;
+    }
     if (meta.homeTeamId === "__unknown__" || meta.awayTeamId === "__unknown__") continue;
     const homeSerialId = dcTeamToSerialId.get(parseInt(meta.homeTeamId));
     const awaySerialId = dcTeamToSerialId.get(parseInt(meta.awayTeamId));
@@ -1896,6 +1920,25 @@ async function scrapePhase(
       updatedAt: new Date(),
     };
 
+    // Season and week stats are rebuilt from scratch out of the recaps, and
+    // the write is a wholesale replace: the upsert overwrites every column and
+    // the block below deletes week rows the accumulators no longer have. That
+    // is correct when we read everything, and destructive when we did not.
+    //
+    // On 2 Dec 2026 DartConnect returned HTTP 525 for 121 of a run's recap
+    // fetches. The run finished, reported success, and rewrote 143 players
+    // with fewer weeks than they had actually played, because the nights it
+    // could not read simply were not in the accumulators. Nothing about the
+    // resulting rows looks wrong on its own; the stats were just quietly
+    // smaller. A retry during the same outage made it worse again.
+    //
+    // So a phase that could not read all of its recaps leaves the existing
+    // stats alone. Identity and team membership above are written either way:
+    // those come from the roster feed, which is a separate request and is not
+    // what failed. Stale-but-whole beats fresh-but-partial, and the next
+    // complete run rebuilds everything anyway.
+    if (!recapsComplete) continue;
+
     await db
       .insert(playerStats)
       .values(vals)
@@ -1956,7 +1999,19 @@ async function scrapePhase(
     playersUpdated++;
   }
 
+  debug[`${phase}_matchesSkippedUnread`] = matchesSkippedUnread;
   debug[`${phase}_playersUpdated`] = playersUpdated;
+  if (!recapsComplete) {
+    await raiseAlert(
+      targetSeasonId, null, "stats_write_skipped",
+      `${phase === "REG" ? "Regular season" : "Playoff"} player stats were left untouched this run: only ` +
+      `${segmentsMap.size} of ${guids.length} match recaps could be read from DartConnect, and rebuilding ` +
+      `stats from a partial read would have quietly shrunk players' records. Team standings and results are ` +
+      `unaffected. Re-run the scrape once DartConnect is responding again.`
+    );
+  } else if (guids.length > 0) {
+    await autoResolveAlert(targetSeasonId, null, "stats_write_skipped");
+  }
   return { playersUpdated, matchScoresUpdated };
 }
 

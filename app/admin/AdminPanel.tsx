@@ -1276,6 +1276,7 @@ const ALERT_TYPE_LABELS: Record<string, string> = {
   forfeit_points_mismatch: "Forfeit points don't add up",
   unreadable_history_row: "Unreadable DC match record",
   dc_session_failed: "Couldn't reach DartConnect",
+  stats_write_skipped: "Player stats left untouched",
 };
 
 const GAME_TYPE_LABELS: Record<string, string> = { crkt: "Cricket", "601": "601", "501": "501" };
