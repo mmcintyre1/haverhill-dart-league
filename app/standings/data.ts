@@ -135,6 +135,7 @@ export const getStandings = cached(async (seasonId: number, divisionFilter: stri
       pts: number;
       mpr: number | null;
       ppr: number | null;
+      dcRank: number | null;
       matchRows: MatchRow[];
     }
   >();
@@ -149,6 +150,7 @@ export const getStandings = cached(async (seasonId: number, divisionFilter: stri
       pts: 0,
       mpr: tm && tm.mprWtotal > 0 ? tm.mprWsum / tm.mprWtotal : null,
       ppr: tm && tm.pprWtotal > 0 ? tm.pprWsum / tm.pprWtotal : null,
+      dcRank: t.dcRank ?? null,
       matchRows: [],
     });
   }
@@ -244,7 +246,22 @@ export const getStandings = cached(async (seasonId: number, divisionFilter: stri
   }
 
   for (const [, rows] of byDiv) {
-    rows.sort((a, b) => b.pts - a.pts || b.wins - a.wins || a.losses - b.losses);
+    // DartConnect's own finishing order wins when it has published one. It
+    // states its rule (league points, then head-to-head wins) but not how it
+    // settles a tie head-to-head leaves level, and that case is live: LC3 and
+    // Hammerheads both sat on 81 points having split their two meetings, and
+    // DC placed LC3 first. Computing the order ourselves meant agreeing with
+    // DC by luck — our points-then-total-wins comparator happened to pick LC3
+    // too — so the published order is used instead and seeding cannot drift.
+    // The comparator stays as the fallback for a season DC hasn't ranked yet
+    // (a fresh season, or one scraped before dc_rank existed), and sorts teams
+    // DC omits to the bottom rather than silently to the top.
+    const ranked = rows.every((r) => r.dcRank != null);
+    rows.sort(
+      ranked
+        ? (a, b) => a.dcRank! - b.dcRank!
+        : (a, b) => b.pts - a.pts || b.wins - a.wins || a.losses - b.losses
+    );
   }
 
   return Array.from(byDiv.entries()).sort(([a], [b]) => a.localeCompare(b));

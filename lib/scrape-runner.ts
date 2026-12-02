@@ -251,6 +251,7 @@ async function backfillArchivedMetadata(
             dcWins: comp.win != null ? Number(comp.win) : null,
             dcLosses: comp.loss != null ? Number(comp.loss) : null,
             dcLeaguePoints: comp.league_points != null ? Number(comp.league_points) : null,
+            dcRank: comp.rank != null ? Number(comp.rank) : null,
           })
           .onConflictDoUpdate({
             target: [teams.dcId, teams.seasonId],
@@ -259,6 +260,7 @@ async function backfillArchivedMetadata(
               dcWins: comp.win != null ? Number(comp.win) : null,
               dcLosses: comp.loss != null ? Number(comp.loss) : null,
               dcLeaguePoints: comp.league_points != null ? Number(comp.league_points) : null,
+              dcRank: comp.rank != null ? Number(comp.rank) : null,
             },
           });
       }
@@ -2075,10 +2077,11 @@ async function scrapeSeasonStats(
       const dcWins = comp?.win != null ? Number(comp.win) : null;
       const dcLosses = comp?.loss != null ? Number(comp.loss) : null;
       const dcLeaguePoints = comp?.league_points != null ? Number(comp.league_points) : null;
+      const dcRank = comp?.rank != null ? Number(comp.rank) : null;
       const [teamRow] = await db
         .insert(teams)
-        .values({ dcId: side.id, seasonId: targetSeasonId, divisionId: divSerialId, name: side.team_name, captainName: side.captain_name ?? null, dcWins, dcLosses, dcLeaguePoints })
-        .onConflictDoUpdate({ target: [teams.dcId, teams.seasonId], set: { divisionId: divSerialId, name: side.team_name, captainName: side.captain_name ?? null, dcWins, dcLosses, dcLeaguePoints } })
+        .values({ dcId: side.id, seasonId: targetSeasonId, divisionId: divSerialId, name: side.team_name, captainName: side.captain_name ?? null, dcWins, dcLosses, dcLeaguePoints, dcRank })
+        .onConflictDoUpdate({ target: [teams.dcId, teams.seasonId], set: { divisionId: divSerialId, name: side.team_name, captainName: side.captain_name ?? null, dcWins, dcLosses, dcLeaguePoints, dcRank } })
         .returning({ id: teams.id });
       if (teamRow?.id) {
         dcTeamToSerialId.set(side.id, teamRow.id);

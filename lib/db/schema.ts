@@ -59,6 +59,14 @@ export const teams = pgTable(
     dcWins: integer("dc_wins"),
     dcLosses: integer("dc_losses"),
     dcLeaguePoints: integer("dc_league_points"),
+    // DC's own finishing position within the division. DC publishes its
+    // standings rule on the page (standingsLogic "LEAGUE_POINTS", tieBreakers
+    // ["HEAD2HEAD_WINS"]) but not how it settles a tie its own tiebreaker
+    // leaves level — LC3 and Hammerheads sat on 81 points with a 1-1 record
+    // against each other, and DC still placed LC3 first. Rather than guess at
+    // a rule it does not state, the order it publishes is stored and used, so
+    // seeding can never disagree with DC's.
+    dcRank: integer("dc_rank"),
   },
   (t) => [uniqueIndex("teams_dc_season_idx").on(t.dcId, t.seasonId)]
 );
