@@ -1,5 +1,5 @@
-import { db, seasons, teams, divisions, players, playerSeasonTeams, matches } from "@/lib/db";
-import { eq, asc, desc } from "drizzle-orm";
+import { db, seasons, teams, divisions, players, playerSeasonTeams, matches, playerStats } from "@/lib/db";
+import { eq, and, asc, desc } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type ScheduleMatch } from "@/lib/schedule";
 import { cached } from "@/lib/cache";
@@ -23,11 +23,21 @@ export const getTeamData = cached(async (seasonId: number) => {
       venuePhone: teams.venuePhone,
       playerId: players.id,
       playerName: players.name,
+      // Weeks this player actually threw in — see the roster filter below.
+      playerWeeks: playerStats.wp,
     })
     .from(teams)
     .leftJoin(divisions, eq(teams.divisionId, divisions.id))
     .leftJoin(playerSeasonTeams, eq(playerSeasonTeams.teamId, teams.id))
     .leftJoin(players, eq(playerSeasonTeams.playerId, players.id))
+    .leftJoin(
+      playerStats,
+      and(
+        eq(playerStats.playerId, players.id),
+        eq(playerStats.seasonId, seasonId),
+        eq(playerStats.phase, "REG")
+      )
+    )
     .where(eq(teams.seasonId, seasonId))
     .orderBy(asc(divisions.name), asc(teams.name), asc(players.name));
 
@@ -39,7 +49,7 @@ export const getTeamData = cached(async (seasonId: number) => {
     venueName: string | null;
     venueAddress: string | null;
     venuePhone: string | null;
-    players: Array<{ id: number; name: string }>;
+    players: Array<{ id: number; name: string; weeks: number }>;
   };
 
   const teamMap = new Map<number, TeamEntry>();
@@ -58,7 +68,28 @@ export const getTeamData = cached(async (seasonId: number) => {
       });
     }
     if (row.playerId && row.playerName) {
-      teamMap.get(row.teamId)!.players.push({ id: row.playerId, name: row.playerName });
+      const weeks = parseInt(String(row.playerWeeks ?? "0"), 10);
+      teamMap.get(row.teamId)!.players.push({
+        id: row.playerId,
+        name: row.playerName,
+        weeks: Number.isFinite(weeks) ? weeks : 0,
+      });
+    }
+  }
+
+  // Drop players who never threw a week. DartConnect leaves people on a
+  // roster who never play — someone signed up and didn't turn out, a player
+  // dropped mid-season, or an admin account like HDLAdmin1 that isn't a
+  // person at all — and they were listed here indistinguishable from
+  // everyone else, with no stats behind the name.
+  //
+  // Only applied once a team has somebody who HAS played. Before the season
+  // starts nobody has a week yet, and filtering unconditionally would empty
+  // every roster on the site rather than hide the three or four names this is
+  // meant to hide.
+  for (const team of teamMap.values()) {
+    if (team.players.some((p) => p.weeks > 0)) {
+      team.players = team.players.filter((p) => p.weeks > 0);
     }
   }
 

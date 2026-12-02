@@ -1,6 +1,6 @@
 import { db, seasons, playerStats, players, playerSeasonTeams, scoringConfig, playerWeekStats } from "@/lib/db";
 import { divisions } from "@/lib/db/schema";
-import { eq, and, desc, asc, or, isNull, isNotNull } from "drizzle-orm";
+import { eq, and, desc, asc, or, isNull, isNotNull, ne } from "drizzle-orm";
 import { type LeaderboardRow } from "@/components/LeaderboardTable";
 import { cached } from "@/lib/cache";
 
@@ -33,6 +33,14 @@ export const hasPostseason = cached(async (seasonId: number): Promise<boolean> =
     .limit(1);
   return !!row;
 }, ["leaderboard:hasPostseason"]);
+
+/** Only players who actually played. `wp` is a count of distinct weeks the
+ *  scraper saw them throw in (String(acc.weeksPlayed.size)), so null or "0"
+ *  means they never appeared. This used to test for an mpr or a ppr instead,
+ *  which is a proxy and leaks: a player can carry a season average from
+ *  DartConnect's roster feed while having thrown in no week we recorded, and
+ *  one such player was on the Fall 2026 board with nothing behind them. */
+const hasPlayed = () => and(isNotNull(playerStats.wp), ne(playerStats.wp, "0"));
 
 export const getLeaderboard = cached(async (
   seasonId: number,
@@ -76,8 +84,8 @@ export const getLeaderboard = cached(async (
     )
     .where(
       divisionFilter
-        ? and(eq(playerStats.seasonId, seasonId), eq(playerStats.phase, phase), eq(playerSeasonTeams.divisionName, divisionFilter), or(isNotNull(playerStats.mpr), isNotNull(playerStats.ppr)))
-        : and(eq(playerStats.seasonId, seasonId), eq(playerStats.phase, phase), or(isNotNull(playerStats.mpr), isNotNull(playerStats.ppr)))
+        ? and(eq(playerStats.seasonId, seasonId), eq(playerStats.phase, phase), eq(playerSeasonTeams.divisionName, divisionFilter), hasPlayed())
+        : and(eq(playerStats.seasonId, seasonId), eq(playerStats.phase, phase), hasPlayed())
     )
     .orderBy(asc(playerStats.pos));
 
