@@ -1,6 +1,6 @@
-import { db, seasons, teams, matches, playerStats, playerWeekStats } from "@/lib/db";
+import { db, seasons, teams, matches, playerStats, playerWeekStats, seasonsNewestFirst } from "@/lib/db";
 import { divisions } from "@/lib/db/schema";
-import { eq, and, or, gt, lte, desc, asc, isNull } from "drizzle-orm";
+import { eq, and, or, gt, lte, asc, isNull } from "drizzle-orm";
 import { cached } from "@/lib/cache";
 
 // This section reads `searchParams` (division selector) on its explicit
@@ -12,7 +12,7 @@ import { cached } from "@/lib/cache";
 // never reads searchParams at all and gets real static/ISR caching on top
 // of this.
 export const getSeasons = cached(async () => {
-  return db.select().from(seasons).where(eq(seasons.visible, true)).orderBy(desc(seasons.startDate));
+  return db.select().from(seasons).where(eq(seasons.visible, true)).orderBy(seasonsNewestFirst);
 }, ["standings:getSeasons"]);
 
 export const getDivisionsForSeason = cached(async (seasonId: number): Promise<string[]> => {

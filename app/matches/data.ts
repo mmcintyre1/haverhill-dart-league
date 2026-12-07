@@ -1,6 +1,6 @@
-import { db, seasons, matches, teams } from "@/lib/db";
+import { db, seasons, matches, teams, seasonsNewestFirst } from "@/lib/db";
 import { divisions } from "@/lib/db/schema";
-import { eq, asc, desc } from "drizzle-orm";
+import { eq, asc } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { cached } from "@/lib/cache";
 
@@ -13,7 +13,7 @@ import { cached } from "@/lib/cache";
 // never reads searchParams at all and gets real static/ISR caching on top
 // of this.
 export const getSeasons = cached(async () => {
-  return db.select().from(seasons).where(eq(seasons.visible, true)).orderBy(desc(seasons.startDate));
+  return db.select().from(seasons).where(eq(seasons.visible, true)).orderBy(seasonsNewestFirst);
 }, ["matches:getSeasons"]);
 
 export const getDivisionsForSeason = cached(async (seasonId: number): Promise<string[]> => {

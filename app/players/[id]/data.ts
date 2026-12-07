@@ -1,5 +1,5 @@
-import { db, seasons, players, playerStats, playerWeekStats, playerSeasonTeams, scoringConfig, matches } from "@/lib/db";
-import { eq, and, asc, desc, or, isNull, isNotNull } from "drizzle-orm";
+import { db, seasons, players, playerStats, playerWeekStats, playerSeasonTeams, scoringConfig, matches, seasonsNewestFirst } from "@/lib/db";
+import { eq, and, asc, or, isNull, isNotNull } from "drizzle-orm";
 import { cached } from "@/lib/cache";
 
 // This section reads `searchParams` (phase selector) on its explicit
@@ -39,7 +39,7 @@ export const getSeasons = cached(async (playerId: number) => {
     .from(seasons)
     .innerJoin(playerStats, eq(playerStats.seasonId, seasons.id))
     .where(and(eq(seasons.visible, true), eq(playerStats.playerId, playerId)))
-    .orderBy(desc(seasons.startDate));
+    .orderBy(seasonsNewestFirst);
 }, ["players:getSeasons"]);
 
 export const getPlayerHeader = cached(async (playerId: number, seasonId: number, phase: string) => {

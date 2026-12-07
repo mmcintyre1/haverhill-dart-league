@@ -1,7 +1,7 @@
 import Link from "next/link";
 import VenueToggle from "@/components/VenueToggle";
 import NewsCarousel from "@/components/NewsCarousel";
-import { db, seasons, matches, newsPosts, teams } from "@/lib/db";
+import { db, seasons, matches, newsPosts, teams, seasonsNewestFirst } from "@/lib/db";
 import { eq, desc, asc, and, or, gt, ne, isNull, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { formatShortDate } from "@/lib/format";
@@ -18,7 +18,7 @@ async function getActiveSeason() {
     .select()
     .from(seasons)
     .where(eq(seasons.visible, true))
-    .orderBy(desc(seasons.startDate));
+    .orderBy(seasonsNewestFirst);
   return visibleSeasons.find((s) => s.isActive) ?? visibleSeasons[0] ?? null;
 }
 

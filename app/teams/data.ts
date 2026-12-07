@@ -1,5 +1,5 @@
-import { db, seasons, teams, divisions, players, playerSeasonTeams, matches, playerStats } from "@/lib/db";
-import { eq, and, asc, desc } from "drizzle-orm";
+import { db, seasons, teams, divisions, players, playerSeasonTeams, matches, playerStats, seasonsNewestFirst } from "@/lib/db";
+import { eq, and, asc } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type ScheduleMatch } from "@/lib/schedule";
 import { cached } from "@/lib/cache";
@@ -8,7 +8,7 @@ import { cached } from "@/lib/cache";
 // static/ISR caching; /teams/[seasonId] exists so SeasonSelector has an
 // explicit route to navigate to for browsing past seasons.
 export const getSeasons = cached(async () => {
-  return db.select().from(seasons).where(eq(seasons.visible, true)).orderBy(desc(seasons.startDate));
+  return db.select().from(seasons).where(eq(seasons.visible, true)).orderBy(seasonsNewestFirst);
 }, ["teams:getSeasons"]);
 
 export const getTeamData = cached(async (seasonId: number) => {

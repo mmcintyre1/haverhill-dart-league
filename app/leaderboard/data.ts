@@ -1,6 +1,6 @@
-import { db, seasons, playerStats, players, playerSeasonTeams, scoringConfig, playerWeekStats } from "@/lib/db";
+import { db, seasons, playerStats, players, playerSeasonTeams, scoringConfig, playerWeekStats, seasonsNewestFirst } from "@/lib/db";
 import { divisions } from "@/lib/db/schema";
-import { eq, and, desc, asc, or, isNull, isNotNull, ne } from "drizzle-orm";
+import { eq, and, asc, or, isNull, isNotNull, ne } from "drizzle-orm";
 import { type LeaderboardRow } from "@/components/LeaderboardTable";
 import { cached } from "@/lib/cache";
 
@@ -13,7 +13,7 @@ import { cached } from "@/lib/cache";
 // basePath page never reads searchParams at all and gets real static/ISR
 // caching on top of this.
 export const getSeasons = cached(async () => {
-  return db.select().from(seasons).where(eq(seasons.visible, true)).orderBy(desc(seasons.startDate));
+  return db.select().from(seasons).where(eq(seasons.visible, true)).orderBy(seasonsNewestFirst);
 }, ["leaderboard:getSeasons"]);
 
 export const getDivisionsForSeason = cached(async (seasonId: number): Promise<string[]> => {

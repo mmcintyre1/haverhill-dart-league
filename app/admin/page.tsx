@@ -1,5 +1,4 @@
-import { db, seasons } from "@/lib/db";
-import { desc } from "drizzle-orm";
+import { db, seasons, seasonsNewestFirst } from "@/lib/db";
 import { logInvocation } from "@/lib/telemetry";
 import AdminPanel from "./AdminPanel";
 
@@ -10,7 +9,7 @@ export default async function AdminPage() {
   const allSeasons = await db
     .select({ id: seasons.id, name: seasons.name, isActive: seasons.isActive, visible: seasons.visible, lastScrapedAt: seasons.lastScrapedAt })
     .from(seasons)
-    .orderBy(desc(seasons.startDate));
+    .orderBy(seasonsNewestFirst);
 
   // Pass secret to client so it can authenticate API calls from the admin UI.
   // The admin page itself has no auth for now — add page-level auth when needed.
