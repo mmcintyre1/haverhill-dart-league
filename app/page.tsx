@@ -2,7 +2,7 @@ import Link from "next/link";
 import VenueToggle from "@/components/VenueToggle";
 import NewsCarousel from "@/components/NewsCarousel";
 import { db, seasons, matches, newsPosts, teams } from "@/lib/db";
-import { eq, desc, asc, and, or, gt, ne } from "drizzle-orm";
+import { eq, desc, asc, and, or, gt, ne, isNull, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { formatShortDate } from "@/lib/format";
 import { dcRecapUrl } from "@/lib/dartconnect";
@@ -33,7 +33,34 @@ async function getNews() {
 
 async function getNextRound(seasonId: number) {
   const homeTeams = alias(teams, "home_teams");
-  const pending = await db
+
+  // The next round's date, resolved in SQL and from real fixtures only.
+  // Divisions with an odd number of teams leave a BYE row sitting at status
+  // "P" for every week ever played, so by midseason the pending list is mostly
+  // stale byes. Reading a capped page of pending rows and picking the date out
+  // of it in memory let those byes fill the cap and push real matches off the
+  // end: on Dec 08, with 26 stale byes ahead of it, division A rendered 2 of
+  // its 4. Resolving the date first means nothing competes for a row budget.
+  const [next] = await db
+    .select({ schedDate: matches.schedDate })
+    .from(matches)
+    .where(
+      and(
+        eq(matches.seasonId, seasonId),
+        eq(matches.status, "P"),
+        isNotNull(matches.homeTeamName),
+        isNotNull(matches.awayTeamName)
+      )
+    )
+    .orderBy(asc(matches.schedDate), asc(matches.roundSeq))
+    .limit(1);
+
+  if (!next) return null;
+  const nextDate = next.schedDate ?? null;
+
+  // Byes on that date are wanted, since they render as "BYE" opposite the team
+  // sitting out. They're excluded from choosing the date, not from the round.
+  const nextMatches = await db
     .select({
       id: matches.id,
       roundSeq: matches.roundSeq,
@@ -48,18 +75,18 @@ async function getNextRound(seasonId: number) {
     })
     .from(matches)
     .leftJoin(homeTeams, eq(matches.homeTeamId, homeTeams.id))
-    .where(and(eq(matches.seasonId, seasonId), eq(matches.status, "P")))
-    .orderBy(asc(matches.schedDate), asc(matches.roundSeq))
-    .limit(40);
+    .where(
+      and(
+        eq(matches.seasonId, seasonId),
+        eq(matches.status, "P"),
+        nextDate === null
+          ? isNull(matches.schedDate)
+          : eq(matches.schedDate, nextDate)
+      )
+    )
+    .orderBy(asc(matches.roundSeq));
 
-  if (pending.length === 0) return null;
-  // A date with only BYE rows (no real opponent) never turns "complete" —
-  // skip straight to the earliest date that has at least one real match, so
-  // a lingering bye doesn't freeze "Next Up" on a week that's already over.
-  const nextRealMatch = pending.find((m) => m.homeTeamName && m.awayTeamName);
-  if (!nextRealMatch) return null;
-  const nextDate = nextRealMatch.schedDate ?? null;
-  const nextMatches = pending.filter((m) => m.schedDate === nextDate);
+  if (nextMatches.length === 0) return null;
 
   const byDivision = new Map<string, typeof nextMatches>();
   for (const m of nextMatches) {
@@ -69,7 +96,11 @@ async function getNextRound(seasonId: number) {
   }
 
   return {
-    round: nextRealMatch.roundSeq,
+    // The round number comes off a real fixture: a bye row can carry a
+    // different roundSeq than the week it sits in.
+    round:
+      nextMatches.find((m) => m.homeTeamName && m.awayTeamName)?.roundSeq ??
+      nextMatches[0].roundSeq,
     schedDate: nextDate,
     divisions: [...byDivision.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
@@ -78,21 +109,39 @@ async function getNextRound(seasonId: number) {
 }
 
 async function getLastRound(seasonId: number) {
-  const completed = await db
+  // Same shape as getNextRound: resolve the date in SQL, then read that date.
+  // Byes can't crowd this one out (they're status "P" with no score), but
+  // capping the read and filtering afterwards would fail the same way as soon
+  // as one round's results outgrew the cap.
+  const played = or(eq(matches.status, "C"), gt(matches.homeScore!, 0));
+
+  const [last] = await db
+    .select({ schedDate: matches.schedDate })
+    .from(matches)
+    .where(
+      and(eq(matches.seasonId, seasonId), played, isNotNull(matches.schedDate))
+    )
+    .orderBy(desc(matches.schedDate))
+    .limit(1);
+
+  // schedDate is required above because Postgres sorts NULLs first on DESC, so
+  // one undated result would otherwise become "last week" for the whole site.
+  if (!last?.schedDate) return null;
+  const lastDate = last.schedDate;
+
+  const lastMatches = await db
     .select()
     .from(matches)
     .where(
       and(
         eq(matches.seasonId, seasonId),
-        or(eq(matches.status, "C"), gt(matches.homeScore!, 0))
+        played,
+        eq(matches.schedDate, lastDate)
       )
     )
-    .orderBy(desc(matches.schedDate), asc(matches.roundSeq))
-    .limit(20);
+    .orderBy(asc(matches.roundSeq));
 
-  if (completed.length === 0) return null;
-  const lastDate = completed[0].schedDate ?? null;
-  const lastMatches = completed.filter((m) => m.schedDate === lastDate);
+  if (lastMatches.length === 0) return null;
 
   const byDivision = new Map<string, typeof lastMatches>();
   for (const m of lastMatches) {
@@ -102,7 +151,7 @@ async function getLastRound(seasonId: number) {
   }
 
   return {
-    round: completed[0].roundSeq,
+    round: lastMatches[0].roundSeq,
     schedDate: lastDate,
     divisions: [...byDivision.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
