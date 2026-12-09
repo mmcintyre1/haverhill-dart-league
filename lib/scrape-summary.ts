@@ -20,6 +20,7 @@ export type ScrapePhaseSummary = {
   nameDriftResolved: number | null;
   ghostsRemoved: number | null;
   matchesSkippedUnknownTeam: number | null;
+  teamsBehindDc: number | null;
   sessionError: string | null;
 };
 
@@ -95,6 +96,7 @@ export function summariseScrapeDebug(debug: unknown, status: string): ScrapeSumm
         nameDriftResolved: num(d[`${phase}_nameDriftResolved`]),
         ghostsRemoved: num(d[`${phase}_ghostFixturesRemoved`]),
         matchesSkippedUnknownTeam: num(d[`${phase}_matchesSkippedUnknownTeam`]),
+        teamsBehindDc: num(d[`${phase}_teamsBehindDc`]),
         sessionError,
       });
 
@@ -110,6 +112,14 @@ export function summariseScrapeDebug(debug: unknown, status: string): ScrapeSumm
         warnings.push(
           `${where}: ${skippedTeams} match${skippedTeams === 1 ? "" : "es"} couldn't be saved because ` +
           `DartConnect didn't identify both teams, so ${skippedTeams === 1 ? "it is" : "they are"} showing stale results.`
+        );
+      }
+      // The broadest check there is: our match table against DC's own count.
+      const behind = num(d[`${phase}_teamsBehindDc`]);
+      if (behind && behind > 0) {
+        warnings.push(
+          `${where}: ${behind} team${behind === 1 ? " is" : "s are"} showing fewer played matches than ` +
+          `DartConnect credits them with, so the site is behind on their results.`
         );
       }
       const skippedUnread = num(d[`${phase}_matchesSkippedUnread`]);

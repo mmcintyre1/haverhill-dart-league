@@ -1,4 +1,4 @@
-import { eq, and, or, inArray, isNull } from "drizzle-orm";
+import { eq, and, or, gt, inArray, isNull } from "drizzle-orm";
 import { summariseScrapeDebug } from "./scrape-summary";
 import { db, seasons, divisions, teams, players, playerStats, playerWeekStats, matches, scrapeLog, playerSeasonTeams, scoringConfig, adminAlerts, playerStatAdjustments } from "./db";
 import { parseCricketNotable, gameType, setWinner, guidToFakeId, parseDcMatchId, normalizeName } from "./scrape-utils";
@@ -1799,6 +1799,73 @@ async function scrapePhase(
         `that isn't showing on the site: ${missing.join(", ")}. Their points and record here will be short until it is. ` +
         `Check the match in DartConnect's Non-DC Match list.`
       );
+    }
+  }
+
+  // Do we actually hold every result DartConnect credits a team with? The
+  // checks above compare points, and hand-entered match counts; none of them
+  // asks the blunt question "does our match table contain as many played
+  // matches for this team as DC says it has". That gap is how two whole
+  // divisions sat frozen for a week while the run called itself clean: every
+  // recap loaded, no fetch failed, and the matches were dropped afterwards for
+  // an unrelated reason that nothing counted.
+  //
+  // This compares two independent things — what we wrote, against DC's own
+  // tally — so it catches a write that silently didn't happen, whatever the
+  // cause, instead of only the causes already known about.
+  //
+  // Only an undercount is raised. An overcount happens benignly: DC's
+  // standings `matches` can lag its own match history, so in the hours after a
+  // match night we legitimately hold a result DC hasn't counted yet. Alerting
+  // on that would cry wolf every week. It's recorded in the debug blob instead.
+  // (REG only — `matches` is a regular-season total.)
+  if (phase === "REG" && historyRowsSeen > 0) {
+    const serialToDcId = new Map<number, number>();
+    for (const [dcId, serialId] of dcTeamToSerialId) serialToDcId.set(serialId, dcId);
+
+    const heldByDcId = new Map<number, number>();
+    const playedRows = await db
+      .select({ homeTeamId: matches.homeTeamId, awayTeamId: matches.awayTeamId })
+      .from(matches)
+      .where(and(
+        eq(matches.seasonId, targetSeasonId),
+        or(eq(matches.status, "C"), gt(matches.homeScore, 0)),
+        or(isNull(matches.seasonStatus), eq(matches.seasonStatus, "REG")),
+      ));
+    for (const row of playedRows) {
+      for (const serial of [row.homeTeamId, row.awayTeamId]) {
+        if (serial == null) continue;
+        const dcId = serialToDcId.get(serial);
+        if (dcId == null) continue;
+        heldByDcId.set(dcId, (heldByDcId.get(dcId) ?? 0) + 1);
+      }
+    }
+
+    const behind: string[] = [];
+    const ahead: string[] = [];
+    for (const t of teamCompetitors) {
+      const row = t as Record<string, unknown>;
+      const dcId = Number(row.id);
+      const dcCount = Number(row.matches);
+      if (!Number.isFinite(dcId) || !Number.isFinite(dcCount)) continue;
+      const held = heldByDcId.get(dcId) ?? 0;
+      if (held === dcCount) continue;
+      const name = decodeHtmlEntities(String(row.team_name ?? row.name ?? dcId)) ?? String(dcId);
+      (held < dcCount ? behind : ahead).push(`${name} (DartConnect counts ${dcCount}, we show ${held})`);
+    }
+    debug[`${phase}_teamsBehindDc`] = behind.length;
+    if (ahead.length > 0) debug[`${phase}_teamsAheadOfDc`] = ahead.slice(0, 20);
+    if (behind.length > 0) {
+      debug[`${phase}_teamsBehindDcSample`] = behind.slice(0, 20);
+      await raiseAlert(
+        targetSeasonId, null, "results_behind_dc",
+        `${behind.length} team${behind.length === 1 ? " is" : "s are"} showing fewer played matches here than ` +
+        `DartConnect credits them with, so the site is behind on their results: ` +
+        `${behind.slice(0, 8).join(", ")}${behind.length > 8 ? `, and ${behind.length - 8} more` : ""}. ` +
+        `Run the Data Refresh again; if it stays, the scrape is dropping these matches rather than failing to read them.`
+      );
+    } else {
+      await autoResolveAlert(targetSeasonId, null, "results_behind_dc");
     }
   }
 
