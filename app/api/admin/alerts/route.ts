@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db, adminAlerts } from "@/lib/db";
+import { db, adminAlerts, matches } from "@/lib/db";
 import { and, desc, eq } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 export const runtime = "nodejs";
 
@@ -25,12 +26,51 @@ export async function GET(req: NextRequest) {
   const conditions = [eq(adminAlerts.seasonId, seasonId)];
   if (resolvedParam !== null) conditions.push(eq(adminAlerts.resolved, resolvedParam === "true"));
 
+  // When was the match played? The alert itself only knows when it was
+  // *raised*, which is the day of the scrape that found it. For anything older
+  // than the current week that meant opening the DartConnect recap just to work
+  // out which night the alert was about. The date is already on the match row,
+  // so join it on: by match_id where we have one, and by dc_guid otherwise,
+  // since a season-wide alert carries a guid without a match_id. Both columns
+  // are unique, so neither join can multiply rows.
+  const byId = alias(matches, "alert_match_by_id");
+  const byGuid = alias(matches, "alert_match_by_guid");
+
   const rows = await db
-    .select()
+    .select({
+      id: adminAlerts.id,
+      seasonId: adminAlerts.seasonId,
+      matchId: adminAlerts.matchId,
+      type: adminAlerts.type,
+      message: adminAlerts.message,
+      resolved: adminAlerts.resolved,
+      createdAt: adminAlerts.createdAt,
+      dcGuid: adminAlerts.dcGuid,
+      dcGuid2: adminAlerts.dcGuid2,
+      autoResolvedAt: adminAlerts.autoResolvedAt,
+      ignored: adminAlerts.ignored,
+      ignoredAt: adminAlerts.ignoredAt,
+      ignoredReason: adminAlerts.ignoredReason,
+      schedDateById: byId.schedDate,
+      prettyDateById: byId.prettyDate,
+      schedDateByGuid: byGuid.schedDate,
+      prettyDateByGuid: byGuid.prettyDate,
+    })
     .from(adminAlerts)
+    .leftJoin(byId, eq(byId.id, adminAlerts.matchId))
+    .leftJoin(byGuid, eq(byGuid.dcGuid, adminAlerts.dcGuid))
     .where(and(...conditions))
     .orderBy(desc(adminAlerts.createdAt));
-  return NextResponse.json(rows);
+
+  return NextResponse.json(
+    rows.map(({ schedDateById, prettyDateById, schedDateByGuid, prettyDateByGuid, ...alert }) => ({
+      ...alert,
+      // prettyDate is DartConnect's own week label and is the fallback for a
+      // match row that never got a parsed sched_date.
+      matchDate: schedDateById ?? schedDateByGuid ?? null,
+      matchPrettyDate: prettyDateById ?? prettyDateByGuid ?? null,
+    }))
+  );
 }
 
 // PATCH /api/admin/alerts  Body: { id, ignored, reason? }

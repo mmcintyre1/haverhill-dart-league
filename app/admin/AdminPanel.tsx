@@ -1182,6 +1182,10 @@ type Alert = {
   ignored: boolean;
   ignoredAt: string | null;
   ignoredReason: string | null;
+  /** When the match was played, as opposed to when the alert was raised.
+   *  Null for a season-wide alert that isn't about one match. */
+  matchDate: string | null;
+  matchPrettyDate: string | null;
 };
 
 /** An issue is in exactly one of three states. Only "ignored" is a human
@@ -1490,6 +1494,14 @@ Why (optional, shown in the list):`,
                           <span className="text-[0.65rem] font-semibold uppercase tracking-wider text-amber-500">
                             {ALERT_TYPE_LABELS[a.type] ?? a.type}
                           </span>
+                          {(a.matchDate || a.matchPrettyDate) && (
+                            <span
+                              title="Date the match was played"
+                              className="text-[0.6rem] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-slate-800 text-slate-300"
+                            >
+                              {a.matchDate ? formatShortDate(a.matchDate) : a.matchPrettyDate}
+                            </span>
+                          )}
                           {issueState(a) === "fixed" && (
                             <span className="text-[0.6rem] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-950/50 text-emerald-400">Fixed</span>
                           )}
