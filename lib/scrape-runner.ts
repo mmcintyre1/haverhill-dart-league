@@ -2228,10 +2228,26 @@ async function scrapeSeasonStats(
       const dcLosses = comp?.loss != null ? Number(comp.loss) : null;
       const dcLeaguePoints = comp?.league_points != null ? Number(comp.league_points) : null;
       const dcRank = comp?.rank != null ? Number(comp.rank) : null;
+      // Decoded, matching H0 and the match rows below. The lineups feed escapes
+      // team names inconsistently ("Kings &amp; Queens" on some calls), so
+      // writing it raw here would undo the clean name H0 just stored — the
+      // moment a division returns to this feed after being absent from it.
+      const sideName = decodeHtmlEntities(side.team_name) ?? side.team_name;
       const [teamRow] = await db
         .insert(teams)
-        .values({ dcId: side.id, seasonId: targetSeasonId, divisionId: divSerialId, name: side.team_name, captainName: side.captain_name ?? null, dcWins, dcLosses, dcLeaguePoints, dcRank })
-        .onConflictDoUpdate({ target: [teams.dcId, teams.seasonId], set: { divisionId: divSerialId, name: side.team_name, captainName: side.captain_name ?? null, dcWins, dcLosses, dcLeaguePoints, dcRank } })
+        .values({ dcId: side.id, seasonId: targetSeasonId, divisionId: divSerialId, name: sideName, captainName: side.captain_name ?? null, dcWins, dcLosses, dcLeaguePoints, dcRank })
+        .onConflictDoUpdate({
+          target: [teams.dcId, teams.seasonId],
+          set: {
+            name: sideName, dcWins, dcLosses, dcLeaguePoints, dcRank,
+            // Only overwrite these when this feed actually supplied them.
+            // DC leaves division null until a season is published, and omits
+            // captain_name on some rows; writing the nulls through would erase
+            // a division link and a captain we already had correct.
+            ...(divSerialId != null ? { divisionId: divSerialId } : {}),
+            ...(side.captain_name ? { captainName: side.captain_name } : {}),
+          },
+        })
         .returning({ id: teams.id });
       if (teamRow?.id) {
         dcTeamToSerialId.set(side.id, teamRow.id);
