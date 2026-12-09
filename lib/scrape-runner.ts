@@ -2093,6 +2093,68 @@ async function scrapeSeasonStats(
   const dcTeamToSerialId = new Map<number, number>();
   const dateToRoundSeq = new Map<string, number>();
   const matchUpsertErrors: string[] = [];
+
+  // ── H0. Divisions and teams from the standings, before any lineup row ───────
+  // The lineups feed is the schedule, not the roster, and DartConnect has been
+  // seen serving only part of the league in it: on 9 Dec 2026 it returned 28
+  // rows covering BB and C only, with all 16 A and BA teams absent. Because the
+  // DC-id -> our-id map used to be built solely from those rows, A and BA teams
+  // were unresolvable, and step I drops any match whose teams don't resolve. It
+  // skipped all 112 completed A and BA matches without a word, and the run still
+  // reported "clean", because the teams upsert lives in that same loop and so
+  // their standings columns went stale too.
+  //
+  // The standings competitors are the authoritative roster and carried all 30
+  // teams throughout. Seed divisions, teams and the id map from there first.
+  // The lineups loop below still owns fixtures and captain names; it no longer
+  // decides which teams exist.
+  for (const comp of teamCompetitors) {
+    const dcId = Number(comp.id);
+    if (!Number.isFinite(dcId)) continue;
+
+    let divSerialId: number | null = null;
+    const divDcId = comp.division_id != null ? Number(comp.division_id) : null;
+    if (divDcId != null && Number.isFinite(divDcId)) {
+      if (divSerialIdByDcId.has(divDcId)) {
+        divSerialId = divSerialIdByDcId.get(divDcId)!;
+      } else {
+        const divName = comp.division != null ? String(comp.division) : String(divDcId);
+        const [divRow] = await db
+          .insert(divisions)
+          .values({ dcId: divDcId, seasonId: targetSeasonId, name: divName })
+          .onConflictDoUpdate({ target: [divisions.dcId, divisions.seasonId], set: { name: divName } })
+          .returning({ id: divisions.id });
+        divSerialId = divRow?.id ?? null;
+        if (divSerialId != null) divSerialIdByDcId.set(divDcId, divSerialId);
+      }
+    }
+
+    const name = decodeHtmlEntities(String(comp.team_name ?? comp.name ?? "")) ?? "";
+    if (!name) continue;
+    const standings = {
+      dcWins: comp.win != null ? Number(comp.win) : null,
+      dcLosses: comp.loss != null ? Number(comp.loss) : null,
+      dcLeaguePoints: comp.league_points != null ? Number(comp.league_points) : null,
+      dcRank: comp.rank != null ? Number(comp.rank) : null,
+    };
+    // captainName is deliberately not written here. It only ever comes from the
+    // lineups feed, so setting it from standings data would blank it for every
+    // team the feed has stopped returning — the exact teams this block exists
+    // to rescue. divisionId is only overwritten when we actually resolved one,
+    // for the same reason.
+    const [teamRow] = await db
+      .insert(teams)
+      .values({ dcId, seasonId: targetSeasonId, divisionId: divSerialId, name, ...standings })
+      .onConflictDoUpdate({
+        target: [teams.dcId, teams.seasonId],
+        set: { name, ...standings, ...(divSerialId != null ? { divisionId: divSerialId } : {}) },
+      })
+      .returning({ id: teams.id });
+    if (teamRow?.id) dcTeamToSerialId.set(dcId, teamRow.id);
+  }
+  debug.teamsResolvedFromStandings = dcTeamToSerialId.size;
+
+  // ── H. Upsert matches (and captain names) from the lineups feed ─────────────
   // DC has been observed reusing a league_match_id between an aborted/restarted
   // match and an unrelated future fixture, which leaks a real score onto a game
   // that hasn't been played yet. A match reported complete for a date more than
@@ -2190,13 +2252,23 @@ async function scrapeSeasonStats(
   }
   if (matchUpsertErrors.length > 0) debug.matchUpsertErrors = matchUpsertErrors;
 
-  // If lineups empty, load dcTeamToSerialId from DB
-  if (matchList.length === 0 && teamCompetitors.length > 0) {
+  // Last safety net. Any team we already hold a row for that neither the
+  // standings nor the lineups resolved this run still gets into the map, so a
+  // match referencing it is written rather than silently dropped. Runs every
+  // time, not just when the lineups came back empty: the failure that prompted
+  // this was a feed that came back *partial*, which the old condition missed.
+  {
     const teamRows = await db
       .select({ id: teams.id, dcId: teams.dcId })
       .from(teams)
       .where(eq(teams.seasonId, targetSeasonId));
-    for (const row of teamRows) dcTeamToSerialId.set(row.dcId, row.id);
+    let filled = 0;
+    for (const row of teamRows) {
+      if (dcTeamToSerialId.has(row.dcId)) continue;
+      dcTeamToSerialId.set(row.dcId, row.id);
+      filled++;
+    }
+    if (filled > 0) debug.teamsResolvedFromDb = filled;
   }
 
   // ── H2. Populate team venues from my.dartconnect.com schedule page ───────────
