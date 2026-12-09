@@ -1277,6 +1277,7 @@ const ALERT_TYPE_LABELS: Record<string, string> = {
   unreadable_history_row: "Unreadable DC match record",
   dc_session_failed: "Couldn't reach DartConnect",
   stats_write_skipped: "Player stats left untouched",
+  matches_skipped_unknown_team: "Matches not saved (team not identified)",
 };
 
 const GAME_TYPE_LABELS: Record<string, string> = { crkt: "Cricket", "601": "601", "501": "501" };

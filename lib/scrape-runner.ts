@@ -1138,6 +1138,10 @@ async function scrapePhase(
 
   // Matches left alone this run because their recap could not be read.
   let matchesSkippedUnread = 0;
+  // Matches dropped because a team in them couldn't be mapped to one of our
+  // rows. This used to be a bare `continue` and cost two whole divisions a
+  // week of results in silence (see H0) — count it and report it.
+  const skippedUnknownTeam = new Set<string>();
 
   // Decide which multi-recap matches are *split* matches that should be
   // combined, versus redos that should stay flagged.
@@ -1196,10 +1200,23 @@ async function scrapePhase(
       matchesSkippedUnread++;
       continue;
     }
-    if (meta.homeTeamId === "__unknown__" || meta.awayTeamId === "__unknown__") continue;
-    const homeSerialId = dcTeamToSerialId.get(parseInt(meta.homeTeamId));
-    const awaySerialId = dcTeamToSerialId.get(parseInt(meta.awayTeamId));
-    if (!homeSerialId || !awaySerialId) continue;
+    const homeSerialId = meta.homeTeamId === "__unknown__"
+      ? undefined : dcTeamToSerialId.get(parseInt(meta.homeTeamId));
+    const awaySerialId = meta.awayTeamId === "__unknown__"
+      ? undefined : dcTeamToSerialId.get(parseInt(meta.awayTeamId));
+    if (!homeSerialId || !awaySerialId) {
+      // Name the match by whatever DC gave us, so the alert is actionable even
+      // though the thing we couldn't resolve is the team itself.
+      const label = [meta.homeTeamId, meta.awayTeamId]
+        .map((id) => {
+          if (id === "__unknown__") return "(unidentified team)";
+          const c = teamCompetitors.find((t) => String(t.id) === id);
+          return decodeHtmlEntities(String(c?.team_name ?? c?.name ?? "")) || `DC team ${id}`;
+        })
+        .join(" vs ");
+      skippedUnknownTeam.add(`${label}${meta.weekKey ? ` (${meta.weekKey})` : ""}`);
+      continue;
+    }
 
     const homeComp = teamCompetitors.find((t) => String(t.id) === meta.homeTeamId);
     const awayComp  = teamCompetitors.find((t) => String(t.id) === meta.awayTeamId);
@@ -2000,7 +2017,23 @@ async function scrapePhase(
   }
 
   debug[`${phase}_matchesSkippedUnread`] = matchesSkippedUnread;
+  debug[`${phase}_matchesSkippedUnknownTeam`] = skippedUnknownTeam.size;
+  if (skippedUnknownTeam.size > 0) {
+    debug[`${phase}_skippedUnknownTeamSample`] = [...skippedUnknownTeam].slice(0, 20);
+  }
   debug[`${phase}_playersUpdated`] = playersUpdated;
+  if (skippedUnknownTeam.size > 0) {
+    await raiseAlert(
+      targetSeasonId, null, "matches_skipped_unknown_team",
+      `${skippedUnknownTeam.size} ${phase === "REG" ? "regular season" : "playoff"} ` +
+      `match${skippedUnknownTeam.size === 1 ? "" : "es"} could not be saved because DartConnect didn't give us ` +
+      `both teams in a form we could match to this season's teams, so ${skippedUnknownTeam.size === 1 ? "it is" : "they are"} ` +
+      `still showing whatever was there before. Affected: ` +
+      `${[...skippedUnknownTeam].slice(0, 8).join("; ")}${skippedUnknownTeam.size > 8 ? `; and ${skippedUnknownTeam.size - 8} more` : ""}.`
+    );
+  } else {
+    await autoResolveAlert(targetSeasonId, null, "matches_skipped_unknown_team");
+  }
   if (!recapsComplete) {
     await raiseAlert(
       targetSeasonId, null, "stats_write_skipped",

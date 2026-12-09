@@ -19,6 +19,7 @@ export type ScrapePhaseSummary = {
   playersUpdated: number | null;
   nameDriftResolved: number | null;
   ghostsRemoved: number | null;
+  matchesSkippedUnknownTeam: number | null;
   sessionError: string | null;
 };
 
@@ -93,6 +94,7 @@ export function summariseScrapeDebug(debug: unknown, status: string): ScrapeSumm
         playersUpdated: num(d[`${phase}_playersUpdated`]),
         nameDriftResolved: num(d[`${phase}_nameDriftResolved`]),
         ghostsRemoved: num(d[`${phase}_ghostFixturesRemoved`]),
+        matchesSkippedUnknownTeam: num(d[`${phase}_matchesSkippedUnknownTeam`]),
         sessionError,
       });
 
@@ -100,6 +102,23 @@ export function summariseScrapeDebug(debug: unknown, status: string): ScrapeSumm
       if (sessionError) warnings.push(`${where}: couldn't start a DartConnect session, so nothing was refreshed.`);
       else if (teamsFailed > 0) warnings.push(`${where}: ${teamsFailed} of ${teamNames.length} teams wouldn't return their match history.`);
       if (recapsFailed && recapsFailed > 0) warnings.push(`${where}: ${recapsFailed} match recap${recapsFailed === 1 ? "" : "s"} failed to load.`);
+      // A run that quietly dropped matches is not a clean run. This counter
+      // exists because DartConnect served a partial team list and two whole
+      // divisions stopped updating while the verdict still read "clean".
+      const skippedTeams = num(d[`${phase}_matchesSkippedUnknownTeam`]);
+      if (skippedTeams && skippedTeams > 0) {
+        warnings.push(
+          `${where}: ${skippedTeams} match${skippedTeams === 1 ? "" : "es"} couldn't be saved because ` +
+          `DartConnect didn't identify both teams, so ${skippedTeams === 1 ? "it is" : "they are"} showing stale results.`
+        );
+      }
+      const skippedUnread = num(d[`${phase}_matchesSkippedUnread`]);
+      if (skippedUnread && skippedUnread > 0) {
+        warnings.push(
+          `${where}: ${skippedUnread} match${skippedUnread === 1 ? "" : "es"} were left at their previous ` +
+          `result because their recaps hadn't loaded.`
+        );
+      }
       const unreadable = d[`${phase}_unreadableHistoryRows`];
       if (Array.isArray(unreadable) && unreadable.length > 0) warnings.push(`${where}: DartConnect returned a match record we don't know how to read.`);
     }
